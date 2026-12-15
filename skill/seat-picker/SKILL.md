@@ -29,11 +29,14 @@ For each candidate day (named day, or today onward):
   each free window (see "Calendar reading" in preferences.md: flights,
   trains, "free"-marked travel, Zoom, overlaps, travel buffers).
 - Note days they're out of town, and any movie already on the calendar.
-- Remove workday hours unless they asked for a daytime showing.
+- Apply the weekday start preference (4:30pm, a little earlier only if
+  needed) unless they asked for a daytime showing.
 
-Result: for each day, the windows a movie could fit in (start ≥ arrival
-time; end + travel ≤ next commitment), each with a "coming from" and
-"going to" location.
+Result: for each day, the windows a movie could fit in (arrival ≤ listed
+start + 25 min, since they skip trailers; end + travel ≤ next commitment),
+each with a "coming from" and "going to" location (work near Bryant Park on
+weekday afternoons, home in the West Village otherwise, unless the calendar
+says different).
 
 ## 3. Find showtimes that fit
 

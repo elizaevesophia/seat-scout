@@ -5,7 +5,9 @@
 
 const { scoreSeats, hasRecliners } = require('./scorer');
 
-const TRAILERS_MIN = 20; // AMC's listed start time is usually ~20 min of previews
+// The film starts ~25 min after AMC's listed time (previews). The user skips
+// them: arriving up to 25 min after the listed start is on time.
+const TRAILERS_MIN = 25;
 
 function isDolby(showtime) {
   return (showtime.formats || []).some((f) => /dolby/i.test(f));
@@ -47,6 +49,7 @@ function startOfShow(st) {
  * as LATE so rankOptions can relax it when nothing else qualifies.
  */
 const LATE = 'late';
+const EARLY = 'early';
 
 function rejectShowtime(st, outing, config = {}) {
   if (outing.dolby === 'required' && !isDolby(st)) return 'not Dolby';
@@ -58,9 +61,12 @@ function rejectShowtime(st, outing, config = {}) {
   }
   const work = config.workday;
   if (work && !outing.duringWork && work.days.includes(weekday(st))) {
-    const overlaps =
-      startOfShow(st) < minutesOfDay(work.end) && endMinutes(st, outing, config) > minutesOfDay(work.start);
-    if (overlaps) return 'during your workday';
+    // Weekdays: start at notBefore (4:30pm) or later; a little earlier
+    // (flexMin) only when nothing else qualifies.
+    const floor = minutesOfDay(work.notBefore) - (outing.allowEarly ? work.flexMin || 0 : 0);
+    if (startOfShow(st) < floor) {
+      return startOfShow(st) >= minutesOfDay(work.notBefore) - (work.flexMin || 0) ? EARLY : 'during your workday';
+    }
   }
   if (!outing.doneBy && config.latestEnd && !outing.allowLate) {
     if (endMinutes(st, outing, config) > minutesOfDay(config.latestEnd)) return LATE;
@@ -102,14 +108,33 @@ function showtimeBonus(st, outing, config) {
  */
 function rankOptions(showtimes, outing, config, count = 3) {
   const result = rankWithin(showtimes, outing, config, count);
-  if (result.options.length || !result.rejected.some((r) => r.reason === LATE)) {
-    return finishReasons(result, config);
+  if (result.options.length) return finishReasons(result, config);
+  const blockedBy = (r) => result.rejected.some((x) => x.reason === r);
+  // Nothing qualifies. Bend the softer preference first: a slightly earlier
+  // weekday start ("slightly flexible") before ending after 11:30pm
+  // ("unless absolutely necessary").
+  if (blockedBy(EARLY)) {
+    const early = rankWithin(showtimes, { ...outing, allowEarly: true }, config, count);
+    if (early.options.length) {
+      const floor = clock12(config.workday.notBefore);
+      for (const o of early.options) {
+        if (startOfShow(o.showtime) < minutesOfDay(config.workday.notBefore)) {
+          o.reasons.push(`starts before ${floor} — nothing later qualified`);
+        }
+      }
+      return finishReasons(early, config);
+    }
   }
-  // Nothing qualifies: only then allow shows that end after the latest-end time.
-  const relaxed = rankWithin(showtimes, { ...outing, allowLate: true }, config, count);
-  for (const o of relaxed.options) o.reasons.push(`ends after ${clock12(config.latestEnd)} — nothing earlier qualified`);
-  relaxed.relaxedLatestEnd = true;
-  return relaxed;
+  if (blockedBy(LATE) || blockedBy(EARLY)) {
+    const late = rankWithin(showtimes, { ...outing, allowEarly: true, allowLate: true }, config, count);
+    for (const o of late.options) {
+      if (endMinutes(o.showtime, outing, config) > minutesOfDay(config.latestEnd)) {
+        o.reasons.push(`ends after ${clock12(config.latestEnd)} — nothing earlier qualified`);
+      }
+    }
+    return finishReasons(late, config);
+  }
+  return finishReasons(result, config);
 }
 
 function clock12(hhmm) {
@@ -118,7 +143,10 @@ function clock12(hhmm) {
 }
 
 function finishReasons(result, config) {
-  for (const r of result.rejected) if (r.reason === LATE) r.reason = `ends after ${clock12(config.latestEnd)}`;
+  for (const r of result.rejected) {
+    if (r.reason === LATE) r.reason = `ends after ${clock12(config.latestEnd)}`;
+    if (r.reason === EARLY) r.reason = `starts before ${clock12(config.workday.notBefore)} on a weekday`;
+  }
   return result;
 }
 
@@ -161,4 +189,4 @@ function rankWithin(showtimes, outing, config, count) {
   return { options: picked, rejected };
 }
 
-module.exports = { rankOptions, rejectShowtime, isDolby, endMinutes, TRAILERS_MIN, LATE };
+module.exports = { rankOptions, rejectShowtime, isDolby, endMinutes, TRAILERS_MIN, LATE, EARLY };

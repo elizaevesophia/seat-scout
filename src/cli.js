@@ -19,7 +19,7 @@ Options
   --done-by HH:MM     must be over by then (default rule: over by 11:30pm
                       unless nothing earlier qualifies)
   --runtime MIN       movie length in minutes (default estimate: 150)
-  --during-work       allow showtimes during your workday (skipped otherwise)
+  --during-work       allow weekday showtimes before 4:30pm (skipped otherwise)
   --party N           how many seats together (default 1; 3 with --with jeff-kyle)
   --with NAME         who you're meeting, from config.json "company" (e.g. jeff-kyle)
   --theater SLUG      only this theater (repeatable); default: all in config.json

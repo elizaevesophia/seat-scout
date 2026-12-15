@@ -102,7 +102,7 @@ test('AMC reader helpers', () => {
   assert.strictEqual(to24h('12:05 AM'), '00:05');
 });
 
-const { LATE } = require('../src/outing');
+const { LATE, EARLY } = require('../src/outing');
 const show = (startsAt, extra = {}) => ({
   id: startsAt, formats: [], startsAt, theatre: { slug: 'x', name: 'X' },
   url: '', seatMap: grid(10, 10), ...extra,
@@ -134,8 +134,9 @@ test('after-midnight shows count as late', () => {
 test('skips workday showtimes unless asked', () => {
   // 2026-12-16 is a Wednesday.
   assert.strictEqual(rejectShowtime(show('2026-12-16T14:00'), {}, config), 'during your workday');
-  assert.strictEqual(rejectShowtime(show('2026-12-16T16:30'), {}, config), 'during your workday'); // starts before 6
-  assert.strictEqual(rejectShowtime(show('2026-12-16T18:30'), {}, config), null);
+  assert.strictEqual(rejectShowtime(show('2026-12-16T16:30'), {}, config), null); // 4:30pm is fine
+  assert.strictEqual(rejectShowtime(show('2026-12-16T16:10'), {}, config), EARLY); // slightly early
+  assert.strictEqual(rejectShowtime(show('2026-12-16T15:30'), {}, config), 'during your workday');
   assert.strictEqual(rejectShowtime(show('2026-12-16T14:00'), { duringWork: true }, config), null);
   // Saturday afternoon is fine.
   assert.strictEqual(rejectShowtime(show('2026-12-19T14:00'), {}, config), null);
@@ -174,4 +175,24 @@ test('meeting Jeff & Kyle defaults to 3 seats together', () => {
   const { options, rejected } = rankOptions([show('2026-12-19T19:00', { seatMap: map })], { with: 'jeff-kyle', groupSize: 3 }, config);
   assert.strictEqual(options.length, 0);
   assert.match(rejected[0].reason, /3 good seats together/);
+});
+
+test('a slightly early weekday show is offered only when nothing later qualifies', () => {
+  const { options, rejected } = rankOptions([show('2026-12-16T16:10'), show('2026-12-16T19:00')], {}, config);
+  assert.ok(options.every((o) => o.showtime.startsAt.endsWith('19:00')));
+  assert.match(rejected[0].reason, /starts before 4:30pm on a weekday/);
+  const alone = rankOptions([show('2026-12-16T16:10')], {}, config);
+  assert.ok(alone.options[0].reasons.some((r) => /nothing later qualified/.test(r)));
+});
+
+test('bends the 4:30pm start before the 11:30pm end', () => {
+  // Wed: 4:10pm (slightly early) vs 10:00pm (ends ~12:55am): take the early one.
+  const { options } = rankOptions([show('2026-12-16T16:10'), show('2026-12-16T22:00')], {}, config);
+  assert.ok(options.every((o) => o.showtime.startsAt.endsWith('16:10')));
+});
+
+test('skipping trailers: the film starts 25 min after the listed time', () => {
+  // 9:00pm listed + 25 + 120 = 11:25pm: fine. 9:10pm: 11:35pm, late.
+  assert.strictEqual(rejectShowtime(show('2026-12-19T21:00'), { runtimeMin: 120 }, config), null);
+  assert.strictEqual(rejectShowtime(show('2026-12-19T21:10'), { runtimeMin: 120 }, config), LATE);
 });
