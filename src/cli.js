@@ -16,8 +16,10 @@ Options
   --dolby MODE        required | preferred | no      (default: no)
   --after HH:MM       earliest start time
   --before HH:MM      latest start time
-  --done-by HH:MM     must be over by then (needs --runtime)
-  --runtime MIN       movie length in minutes
+  --done-by HH:MM     must be over by then (default rule: over by 11:30pm
+                      unless nothing earlier qualifies)
+  --runtime MIN       movie length in minutes (default estimate: 150)
+  --during-work       allow showtimes during your workday (skipped otherwise)
   --with NAME         who you're meeting, from config.json "company" (e.g. jeff-kyle)
   --theater SLUG      only this theater (repeatable); default: all in config.json
   --count N           how many options (default 3)
@@ -43,6 +45,7 @@ function parse(argv) {
       'done-by': { type: 'string' },
       runtime: { type: 'string' },
       with: { type: 'string' },
+      'during-work': { type: 'boolean', default: false },
       theater: { type: 'string', multiple: true },
       count: { type: 'string', default: '3' },
       headed: { type: 'boolean', default: false },
@@ -131,9 +134,9 @@ async function main(argv) {
     doneBy: opts['done-by'],
     runtimeMin: opts.runtime ? Number(opts.runtime) : undefined,
     with: opts.with,
+    duringWork: opts['during-work'],
     theaters: opts.theater,
   };
-  if (outing.doneBy && !outing.runtimeMin) throw new Error('--done-by needs --runtime');
 
   const showtimes = opts.fixture
     ? JSON.parse(fs.readFileSync(opts.fixture, 'utf8'))

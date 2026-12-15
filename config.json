@@ -36,6 +36,20 @@
       "name": "AMC Village 7"
     }
   ],
+  "latestEnd": "23:30",
+  "workday": {
+    "days": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "start": "09:00",
+    "end": "18:00",
+    "note": "Mon-Fri. Skipped unless --during-work."
+  },
+  "defaultRuntimeMin": 150,
   "company": {
     "jeff-kyle": {
       "label": "Jeff & Kyle",

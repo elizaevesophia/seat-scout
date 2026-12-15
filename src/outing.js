@@ -23,17 +23,47 @@ function startMinutes(showtime) {
   return Number(m[1]) * 60 + Number(m[2]);
 }
 
+/** Day of week of the show date: 0 = Sunday ... 6 = Saturday. */
+function weekday(st) {
+  const [y, mo, d] = st.startsAt.slice(0, 10).split('-').map(Number);
+  return new Date(Date.UTC(y, mo - 1, d)).getUTCDay();
+}
+
+/** Estimated end, in minutes after midnight of the show date (can pass 24:00). */
+function endMinutes(st, outing, config = {}) {
+  const runtime = outing.runtimeMin || config.defaultRuntimeMin || 150;
+  return startOfShow(st) + TRAILERS_MIN + runtime;
+}
+
+/** Start in minutes after midnight; after-midnight shows (12:15am) count as late evening. */
+function startOfShow(st) {
+  const start = startMinutes(st);
+  return start < 4 * 60 ? start + 24 * 60 : start;
+}
+
 /**
  * Hard filters. Returns null if the showtime passes, otherwise the reason.
+ * The standing "never end after 11:30pm" rule (config.latestEnd) is reported
+ * as LATE so rankOptions can relax it when nothing else qualifies.
  */
-function rejectShowtime(st, outing) {
+const LATE = 'late';
+
+function rejectShowtime(st, outing, config = {}) {
   if (outing.dolby === 'required' && !isDolby(st)) return 'not Dolby';
   const start = startMinutes(st);
   if (outing.after && start < minutesOfDay(outing.after)) return `starts before ${outing.after}`;
   if (outing.before && start > minutesOfDay(outing.before)) return `starts after ${outing.before}`;
-  if (outing.doneBy && outing.runtimeMin) {
-    const end = start + TRAILERS_MIN + outing.runtimeMin;
-    if (end > minutesOfDay(outing.doneBy)) return `ends after ${outing.doneBy}`;
+  if (outing.doneBy && endMinutes(st, outing, config) > minutesOfDay(outing.doneBy)) {
+    return `ends after ${outing.doneBy}`;
+  }
+  const work = config.workday;
+  if (work && !outing.duringWork && work.days.includes(weekday(st))) {
+    const overlaps =
+      startOfShow(st) < minutesOfDay(work.end) && endMinutes(st, outing, config) > minutesOfDay(work.start);
+    if (overlaps) return 'during your workday';
+  }
+  if (!outing.doneBy && config.latestEnd && !outing.allowLate) {
+    if (endMinutes(st, outing, config) > minutesOfDay(config.latestEnd)) return LATE;
   }
   if (outing.theaters && outing.theaters.length && !outing.theaters.includes(st.theatre.slug)) {
     return 'theater not selected';
@@ -71,10 +101,32 @@ function showtimeBonus(st, outing, config) {
  * showtimes than `count`.
  */
 function rankOptions(showtimes, outing, config, count = 3) {
+  const result = rankWithin(showtimes, outing, config, count);
+  if (result.options.length || !result.rejected.some((r) => r.reason === LATE)) {
+    return finishReasons(result, config);
+  }
+  // Nothing qualifies: only then allow shows that end after the latest-end time.
+  const relaxed = rankWithin(showtimes, { ...outing, allowLate: true }, config, count);
+  for (const o of relaxed.options) o.reasons.push(`ends after ${clock12(config.latestEnd)} — nothing earlier qualified`);
+  relaxed.relaxedLatestEnd = true;
+  return relaxed;
+}
+
+function clock12(hhmm) {
+  const [h, m] = hhmm.split(':').map(Number);
+  return `${((h + 11) % 12) + 1}:${String(m).padStart(2, '0')}${h < 12 ? 'am' : 'pm'}`;
+}
+
+function finishReasons(result, config) {
+  for (const r of result.rejected) if (r.reason === LATE) r.reason = `ends after ${clock12(config.latestEnd)}`;
+  return result;
+}
+
+function rankWithin(showtimes, outing, config, count) {
   const rejected = [];
   const perShowtime = [];
   for (const st of showtimes) {
-    const why = rejectShowtime(st, outing);
+    const why = rejectShowtime(st, outing, config);
     if (why) {
       rejected.push({ showtime: st, reason: why });
       continue;
@@ -109,4 +161,4 @@ function rankOptions(showtimes, outing, config, count = 3) {
   return { options: picked, rejected };
 }
 
-module.exports = { rankOptions, rejectShowtime, isDolby, TRAILERS_MIN };
+module.exports = { rankOptions, rejectShowtime, isDolby, endMinutes, TRAILERS_MIN, LATE };

@@ -24,6 +24,15 @@ Pull these out of the message. Only ask if the movie is missing.
 
 For "done by", count the runtime (look it up on the AMC movie page) plus 20 min of previews after the listed start.
 
+**Standing rules (always apply, even if not mentioned):**
+- **Over by 11:30pm.** Skip any showtime that would end after 11:30pm
+  (start + 20 min previews + runtime). Only if *nothing* earlier qualifies,
+  offer a later one and say plainly that it ends late and why it's offered.
+  A 10:30pm start is never a normal suggestion.
+- **Not during the workday.** Skip any showtime that overlaps Monday–Friday,
+  9am–6pm, unless the user explicitly asks for a daytime/workday showing.
+  Never use a workday showtime as a fallback.
+
 ## 2. Theaters
 
 Manhattan AMCs, **never Harlem or the Upper East Side**:

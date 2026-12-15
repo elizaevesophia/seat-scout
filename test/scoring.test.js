@@ -101,3 +101,47 @@ test('AMC reader helpers', () => {
   assert.strictEqual(to24h('7:30pm'), '19:30');
   assert.strictEqual(to24h('12:05 AM'), '00:05');
 });
+
+const { LATE } = require('../src/outing');
+const show = (startsAt, extra = {}) => ({
+  id: startsAt, formats: [], startsAt, theatre: { slug: 'x', name: 'X' },
+  url: '', seatMap: grid(10, 10), ...extra,
+});
+
+test('never ends after 11:30pm when anything earlier qualifies', () => {
+  // Sunday. 9:30pm + 20 min previews + 150 min estimate ends 12:20am.
+  assert.strictEqual(rejectShowtime(show('2026-12-20T21:30'), {}, config), LATE);
+  assert.strictEqual(rejectShowtime(show('2026-12-20T20:30'), {}, config), null); // ends 11:20
+  const { options, rejected } = rankOptions([show('2026-12-20T19:00'), show('2026-12-20T22:30')], {}, config);
+  assert.ok(options.every((o) => o.showtime.startsAt.endsWith('19:00')));
+  assert.match(rejected[0].reason, /ends after 11:30pm/);
+});
+
+test('a late show is offered only when nothing earlier qualifies, and says so', () => {
+  const { options } = rankOptions([show('2026-12-20T22:30')], {}, config);
+  assert.ok(options.length > 0);
+  assert.ok(options[0].reasons.some((r) => /nothing earlier qualified/.test(r)));
+});
+
+test('a known runtime is used for the end time', () => {
+  assert.strictEqual(rejectShowtime(show('2026-12-20T21:30'), { runtimeMin: 95 }, config), null); // ends 11:25
+});
+
+test('after-midnight shows count as late', () => {
+  assert.strictEqual(rejectShowtime(show('2026-12-20T00:15'), {}, config), LATE);
+});
+
+test('skips workday showtimes unless asked', () => {
+  // 2026-12-16 is a Wednesday.
+  assert.strictEqual(rejectShowtime(show('2026-12-16T14:00'), {}, config), 'during your workday');
+  assert.strictEqual(rejectShowtime(show('2026-12-16T16:30'), {}, config), 'during your workday'); // starts before 6
+  assert.strictEqual(rejectShowtime(show('2026-12-16T18:30'), {}, config), null);
+  assert.strictEqual(rejectShowtime(show('2026-12-16T14:00'), { duringWork: true }, config), null);
+  // Saturday afternoon is fine.
+  assert.strictEqual(rejectShowtime(show('2026-12-19T14:00'), {}, config), null);
+});
+
+test('workday shows are never used as a fallback', () => {
+  const { options } = rankOptions([show('2026-12-16T13:00')], {}, config);
+  assert.strictEqual(options.length, 0);
+});
