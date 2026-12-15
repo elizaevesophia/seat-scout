@@ -91,7 +91,14 @@ async function loadFromAmc(opts, config) {
   try {
     const showtimes = [];
     for (const theater of theaters) {
-      const found = await amc.getShowtimes(ctx, theater, opts.date, opts.movie, { debugDir: opts.debug });
+      let found;
+      try {
+        found = await amc.getShowtimes(ctx, theater, opts.date, opts.movie, { debugDir: opts.debug });
+      } catch (err) {
+        if (err instanceof amc.BlockedError) throw err;
+        console.error(`${theater.name}: ${err.message}`);
+        continue;
+      }
       if (!found.length) console.error(`No "${opts.movie}" showtimes found at ${theater.name} on ${opts.date}.`);
       showtimes.push(...found);
     }

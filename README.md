@@ -16,6 +16,7 @@ Per outing (set on each run):
 | Dolby | `--dolby required\|preferred\|no` | required: only Dolby showtimes; preferred: a bonus |
 | Time you have | `--after`, `--before`, `--done-by` + `--runtime` | showtimes outside the window are skipped (counts ~20 min of previews) |
 | Who you're meeting | `--with jeff-kyle` | bonus for theaters close to them (AMC Lincoln Square 13) |
+| Theaters | `--theater <slug>` | default: every Manhattan AMC except Harlem and the Upper East Side (see `config.json`) |
 | Recliners | always on | bonus when the auditorium has recliners |
 
 Weights and the people you meet live in `config.json`.

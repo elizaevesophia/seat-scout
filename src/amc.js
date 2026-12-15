@@ -58,9 +58,15 @@ function showtimesUrls(theater, date) {
 async function getShowtimes(ctx, theater, date, movieQuery, { debugDir } = {}) {
   const page = await ctx.newPage();
   try {
-    for (const url of showtimesUrls(theater, date)) {
-      await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    let notFound = 0;
+    const urls = showtimesUrls(theater, date);
+    for (const url of urls) {
+      const res = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
       await assertNotBlocked(page);
+      if (res && res.status() === 404) {
+        notFound++;
+        continue;
+      }
       await page.waitForTimeout(3000);
       const found = await page.evaluate(
         ({ movieQuery, KNOWN_FORMATS }) => {
@@ -113,6 +119,9 @@ async function getShowtimes(ctx, theater, date, movieQuery, { debugDir } = {}) {
           }));
       }
       debugDump(debugDir, `showtimes-page-${theater.slug}-${date}.html`, await page.content());
+    }
+    if (notFound === urls.length) {
+      throw new Error(`AMC has no page for "${theater.slug}" — check that theater's slug in config.json.`);
     }
     return [];
   } finally {

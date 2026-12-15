@@ -4,12 +4,44 @@
       "slug": "amc-lincoln-square-13",
       "market": "new-york-city",
       "name": "AMC Lincoln Square 13"
+    },
+    {
+      "slug": "amc-84th-street-6",
+      "market": "new-york-city",
+      "name": "AMC 84th Street 6"
+    },
+    {
+      "slug": "amc-empire-25",
+      "market": "new-york-city",
+      "name": "AMC Empire 25"
+    },
+    {
+      "slug": "amc-34th-street-14",
+      "market": "new-york-city",
+      "name": "AMC 34th Street 14"
+    },
+    {
+      "slug": "amc-kips-bay-15",
+      "market": "new-york-city",
+      "name": "AMC Kips Bay 15"
+    },
+    {
+      "slug": "amc-19th-st-east-6",
+      "market": "new-york-city",
+      "name": "AMC 19th St. East 6"
+    },
+    {
+      "slug": "amc-village-7",
+      "market": "new-york-city",
+      "name": "AMC Village 7"
     }
   ],
   "company": {
     "jeff-kyle": {
       "label": "Jeff & Kyle",
-      "theaterBonus": { "amc-lincoln-square-13": 0.3 }
+      "theaterBonus": {
+        "amc-lincoln-square-13": 0.3
+      }
     }
   },
   "weights": {
@@ -23,5 +55,12 @@
     "edgePenalty": 0.35,
     "depthWeight": 0.65,
     "centerWeight": 0.35
+  },
+  "excludedTheaters": {
+    "why": "Harlem and Upper East Side",
+    "theaters": [
+      "AMC Magic Johnson Harlem 9",
+      "AMC Orpheum 7"
+    ]
   }
 }
