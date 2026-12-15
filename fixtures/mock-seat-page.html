@@ -1,0 +1,8 @@
+<html><head><title>Seats</title></head><body><div style="padding:40px">
+<script>
+for (let r=0;r<8;r++){const row=document.createElement('div');row.style.cssText='display:flex;gap:6px;margin:6px 0';
+ for(let c=0;c<12;c++){if(c===6){const g=document.createElement('span');g.style.width='30px';row.appendChild(g);}
+  const b=document.createElement('button');const id='ABCDEFGH'[r]+(c+1);b.style.cssText='width:24px;height:24px';
+  const taken=(r===4&&c===5);b.setAttribute('aria-label',`Seat ${id} ${taken?'Unavailable':'Available'}${r===0&&c===0?' Wheelchair':''}`);
+  b.disabled=taken;row.appendChild(b);}document.body.firstChild.appendChild(row);}
+</script></div></body></html>

@@ -1,0 +1,15 @@
+{
+  "name": "seat-scout",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Finds the best AMC seats for a showtime, using preferences that change per outing.",
+  "bin": { "seat-scout": "src/cli.js" },
+  "scripts": {
+    "find": "node src/cli.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "playwright": "^1.49.0"
+  },
+  "engines": { "node": ">=18.3" }
+}

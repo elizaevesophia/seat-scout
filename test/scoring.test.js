@@ -1,0 +1,103 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const { scoreSeats } = require('../src/scorer');
+const { rankOptions, rejectShowtime } = require('../src/outing');
+const { findSeatArray, seatMapFromJson, rowToIndex, kindFrom, to24h } = require('../src/amc');
+const config = require('../config.json');
+const fixture = require('../fixtures/sample-showtimes.json');
+
+function grid(rows, cols, extra = () => ({})) {
+  const seats = [];
+  for (let r = 0; r < rows; r++)
+    for (let c = 0; c < cols; c++)
+      seats.push({ id: `${r}-${c}`, rowLabel: String(r), row: r, col: c, available: true, kind: 'standard', ...extra(r, c) });
+  return { seats };
+}
+
+test('best seat is dead center, about half-way back', () => {
+  const [best] = scoreSeats(grid(11, 11));
+  assert.strictEqual(best.row, 5);
+  assert.strictEqual(best.col, 5);
+});
+
+test('never suggests seats close to the screen', () => {
+  const ranked = scoreSeats(grid(10, 10));
+  assert.ok(ranked.every((s) => s.depth >= 0.3));
+});
+
+test('back and edge seats beat seats that are too close', () => {
+  // Only the front rows and the back-corner are open.
+  const map = grid(10, 10, (r, c) => ({ available: r <= 2 || (r === 9 && c === 0) }));
+  const [best] = scoreSeats(map);
+  assert.strictEqual(best.row, 9);
+  assert.strictEqual(best.col, 0);
+});
+
+test('a seat further back beats one the same distance closer', () => {
+  const map = grid(11, 11, (r, c) => ({ available: c === 5 && (r === 3 || r === 7) }));
+  assert.strictEqual(scoreSeats(map)[0].row, 7);
+});
+
+test('accessibility and companion seats are never suggested', () => {
+  const map = grid(11, 11, (r, c) => (r === 5 && c === 5 ? { kind: 'wheelchair' } : r === 5 && c === 4 ? { kind: 'companion' } : {}));
+  const ranked = scoreSeats(map);
+  assert.ok(ranked.every((s) => s.kind !== 'wheelchair' && s.kind !== 'companion'));
+});
+
+test('taken seats are skipped', () => {
+  const map = grid(11, 11, (r, c) => ({ available: !(r === 5 && c === 5) }));
+  assert.notStrictEqual(scoreSeats(map)[0].id, '5-5');
+});
+
+test('Dolby required filters out other formats', () => {
+  const st = { formats: ['Digital'], startsAt: '2026-12-20T19:00', theatre: { slug: 'x' } };
+  assert.strictEqual(rejectShowtime(st, { dolby: 'required' }), 'not Dolby');
+  assert.strictEqual(rejectShowtime({ ...st, formats: ['Dolby Cinema'] }, { dolby: 'required' }), null);
+});
+
+test('time window and done-by (with ~20 min of previews)', () => {
+  const st = { formats: [], startsAt: '2026-12-20T21:00', theatre: { slug: 'x' } };
+  assert.match(rejectShowtime(st, { before: '20:30' }), /starts after/);
+  assert.match(rejectShowtime(st, { doneBy: '23:30', runtimeMin: 140 }), /ends after/);
+  assert.strictEqual(rejectShowtime(st, { doneBy: '23:30', runtimeMin: 120 }), null);
+});
+
+test('meeting Jeff & Kyle lifts Lincoln Square', () => {
+  const without = rankOptions(fixture, {}, config);
+  const withThem = rankOptions(fixture, { with: 'jeff-kyle' }, config);
+  const ls = (r) => r.options.filter((o) => o.showtime.theatre.slug === 'amc-lincoln-square-13').length;
+  assert.ok(ls(withThem) >= ls(without));
+  assert.strictEqual(withThem.options[0].showtime.theatre.slug, 'amc-lincoln-square-13');
+});
+
+test('returns top 3, one per showtime when possible', () => {
+  const { options } = rankOptions(fixture, {}, config);
+  assert.strictEqual(options.length, 3);
+  assert.strictEqual(new Set(options.map((o) => o.showtime.id)).size, 3);
+});
+
+test('fills from one showtime when it is the only one', () => {
+  const { options } = rankOptions(fixture.slice(0, 1), {}, config);
+  assert.strictEqual(options.length, 3);
+});
+
+test('AMC reader: finds seat arrays in unknown JSON shapes', () => {
+  const seats = [];
+  for (let r = 0; r < 4; r++) for (let c = 0; c < 5; c++)
+    seats.push({ name: `${'ABCD'[r]}${c + 1}`, row: 'ABCD'[r], column: c, status: c === 2 ? 'Sold' : 'Available', type: r === 0 && c === 0 ? 'Wheelchair' : 'Recliner' });
+  const payload = { data: { showtime: { auditorium: { layout: { seats } } } } };
+  const map = seatMapFromJson(findSeatArray(payload));
+  assert.strictEqual(map.seats.length, 20);
+  assert.strictEqual(map.seats.find((s) => s.id === 'A1').kind, 'wheelchair');
+  assert.strictEqual(map.seats.find((s) => s.id === 'B3').available, false);
+  assert.strictEqual(map.seats.find((s) => s.id === 'D5').row, 3);
+});
+
+test('AMC reader helpers', () => {
+  assert.strictEqual(rowToIndex('A'), 0);
+  assert.strictEqual(rowToIndex('AA'), 26);
+  assert.strictEqual(kindFrom('Companion Seat'), 'companion');
+  assert.strictEqual(to24h('7:30pm'), '19:30');
+  assert.strictEqual(to24h('12:05 AM'), '00:05');
+});

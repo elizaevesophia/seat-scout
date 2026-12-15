@@ -1,0 +1,27 @@
+{
+  "theaters": [
+    {
+      "slug": "amc-lincoln-square-13",
+      "market": "new-york-city",
+      "name": "AMC Lincoln Square 13"
+    }
+  ],
+  "company": {
+    "jeff-kyle": {
+      "label": "Jeff & Kyle",
+      "theaterBonus": { "amc-lincoln-square-13": 0.3 }
+    }
+  },
+  "weights": {
+    "dolbyPreferred": 0.15,
+    "recliners": 0.1
+  },
+  "seatPrefs": {
+    "idealDepth": 0.5,
+    "minDepth": 0.3,
+    "backPenalty": 0.3,
+    "edgePenalty": 0.35,
+    "depthWeight": 0.65,
+    "centerWeight": 0.35
+  }
+}
