@@ -36,23 +36,20 @@ node src/cli.js --movie "Wicked" --date 2026-12-20 --after 18:00 --dolby preferr
 
 Try it on sample data (no AMC needed): `node src/cli.js --fixture fixtures/sample-showtimes.json --after 18:00`
 
-## Where it runs
+## Using it from your phone (seat-picker skill)
 
-AMC's bot protection blocks cloud servers, so this runs on your own computer
-with a real browser (your installed Google Chrome if there is one). First-time
-setup on the Mac:
+AMC's bot protection blocks automated browsers (including Playwright, even on
+your own Mac), so the live tool is the **seat-picker skill**
+(`skill/seat-picker/SKILL.md`): Claude uses Claude in Chrome on your Mac to
+read AMC seat maps and applies the same scoring as `src/scorer.js`.
 
-```
-cd seat-scout
-npm install
-npx playwright install chromium   # only needed if Google Chrome isn't installed
-node src/cli.js --movie "<title>" --debug debug --headed
-```
+- Install: copy `skill/seat-picker/` to `~/.claude/skills/seat-picker/` on the Mac.
+- Run Claude Code's Remote Control on the Mac with Chrome on, then ask from
+  the Claude app on your phone (Code tab), e.g. "seats for Wicked Saturday
+  after 6 with Jeff & Kyle, Dolby preferred".
 
-The AMC reader has not yet been run against the live site (it couldn't be
-reached from the cloud). The first `--debug` run saves what AMC's pages
-returned into `debug/`, which is what's needed to tune the reader if it
-misses anything.
+The Node code below is the scoring reference and its tests; its Playwright
+reader (`src/amc.js`) is blocked by AMC and kept only for reference.
 
 ## Tests
 
