@@ -20,6 +20,7 @@ Options
                       unless nothing earlier qualifies)
   --runtime MIN       movie length in minutes (default estimate: 150)
   --during-work       allow showtimes during your workday (skipped otherwise)
+  --party N           how many seats together (default 1; 3 with --with jeff-kyle)
   --with NAME         who you're meeting, from config.json "company" (e.g. jeff-kyle)
   --theater SLUG      only this theater (repeatable); default: all in config.json
   --count N           how many options (default 3)
@@ -45,6 +46,7 @@ function parse(argv) {
       'done-by': { type: 'string' },
       runtime: { type: 'string' },
       with: { type: 'string' },
+      party: { type: 'string' },
       'during-work': { type: 'boolean', default: false },
       theater: { type: 'string', multiple: true },
       count: { type: 'string', default: '3' },
@@ -71,9 +73,10 @@ function render(result, outing) {
   result.options.forEach((o, i) => {
     const st = o.showtime;
     const fmt = isDolby(st) ? ' · Dolby' : '';
-    const seat = o.seat.rowLabel ? `Row ${o.seat.rowLabel}, seat ${o.seat.id}` : `Seat ${o.seat.id}`;
+    const ids = o.seat.seats ? `seats ${o.seat.seats[0]}–${o.seat.seats[o.seat.seats.length - 1]}` : `seat ${o.seat.id}`;
+    const seat = o.seat.rowLabel ? `Row ${o.seat.rowLabel}, ${ids}` : ids[0].toUpperCase() + ids.slice(1);
     lines.push(`${i + 1}. ${seat} — ${formatTime(st.startsAt)} at ${st.theatre.name}${fmt}`);
-    lines.push(`   ${o.reasons.join(', ')}  (score ${o.score.toFixed(2)})`);
+    lines.push(`   ${o.seat.grade} · ${o.reasons.join(', ')}  (score ${o.score.toFixed(2)})`);
     lines.push(`   ${st.url}`);
   });
   if (result.rejected.length) {
@@ -135,6 +138,7 @@ async function main(argv) {
     runtimeMin: opts.runtime ? Number(opts.runtime) : undefined,
     with: opts.with,
     duringWork: opts['during-work'],
+    groupSize: Number(opts.party || (opts.with && config.company[opts.with].partySize) || 1),
     theaters: opts.theater,
   };
 

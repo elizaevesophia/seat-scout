@@ -38,17 +38,18 @@ Try it on sample data (no AMC needed): `node src/cli.js --fixture fixtures/sampl
 
 ## Using it from your phone (seat-picker skill)
 
-AMC's bot protection blocks automated browsers (including Playwright, even on
-your own Mac), so the live tool is the **seat-picker skill**
-(`skill/seat-picker/SKILL.md`): Claude uses Claude in Chrome on your Mac to
-read AMC seat maps and applies the same scoring as `src/scorer.js`.
+The live tool is the **seat-picker skill** (`skill/seat-picker/`): Claude
+reads your Google Calendar for when and where you are, reads AMC seat maps in
+your own Chrome (Claude in Chrome), and weighs the options against
+`preferences.md`, a living profile it updates (with your OK) as it learns.
+It answers with good options, the first date that has them, or "nothing
+fits" plus what's binding so you can pivot.
 
 - Install: copy `skill/seat-picker/` to `~/.claude/skills/seat-picker/` on the Mac.
 - Run Claude Code's Remote Control on the Mac with Chrome on, then ask from
-  the Claude app on your phone (Code tab), e.g. "seats for Wicked Saturday
-  after 6 with Jeff & Kyle, Dolby preferred".
+  the Claude app on your phone (Code tab).
 
-The Node code below is the scoring reference and its tests; its Playwright
+The Node code below is the seat calculator (geometry, grades, seats together) and its tests; its Playwright
 reader (`src/amc.js`) is blocked by AMC and kept only for reference.
 
 ## Tests

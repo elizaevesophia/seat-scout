@@ -145,3 +145,33 @@ test('workday shows are never used as a fallback', () => {
   const { options } = rankOptions([show('2026-12-16T13:00')], {}, config);
   assert.strictEqual(options.length, 0);
 });
+
+test('grades: great in the middle, good further back or off-center, never too close', () => {
+  const ranked = scoreSeats(grid(11, 11));
+  const at = (r, c) => ranked.find((s) => s.row === r && s.col === c);
+  assert.strictEqual(at(5, 5).grade, 'great');
+  assert.strictEqual(at(10, 5).grade, 'good');
+  assert.strictEqual(at(5, 0).grade, 'not good'); // far edge
+  assert.strictEqual(at(2, 5), undefined); // too close: never offered
+});
+
+test('party of 3: seats together, best block wins', () => {
+  const [best] = scoreSeats(grid(11, 11), { groupSize: 3 });
+  assert.deepStrictEqual(best.seats, ['5-4', '5-5', '5-6']);
+});
+
+test('party of 3: a taken seat or an aisle breaks a block', () => {
+  // Row 5: only 4,5 and 7,8 free (6 taken) -> no block of 3 in row 5.
+  const map = grid(11, 11, (r, c) => ({ available: r !== 5 || [4, 5, 7, 8].includes(c) }));
+  assert.ok(scoreSeats(map, { groupSize: 3 }).every((b) => b.row !== 5));
+  // Aisle: cols jump from 3 to 5.
+  const aisle = { seats: [0, 1, 2, 3, 5, 6, 7].flatMap((c) => [0, 1, 2, 3, 4, 5].map((r) => ({ id: `${r}-${c}`, row: r, col: c, available: true, kind: 'standard' }))) };
+  assert.ok(scoreSeats(aisle, { groupSize: 3 }).every((b) => !(b.seats.includes(`${b.row}-3`) && b.seats.includes(`${b.row}-5`))));
+});
+
+test('meeting Jeff & Kyle defaults to 3 seats together', () => {
+  const map = grid(10, 10, (r, c) => ({ available: c % 2 === 0 })); // no two adjacent seats free
+  const { options, rejected } = rankOptions([show('2026-12-19T19:00', { seatMap: map })], { with: 'jeff-kyle', groupSize: 3 }, config);
+  assert.strictEqual(options.length, 0);
+  assert.match(rejected[0].reason, /3 good seats together/);
+});

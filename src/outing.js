@@ -135,9 +135,9 @@ function rankWithin(showtimes, outing, config, count) {
       rejected.push({ showtime: st, reason: 'seat map unavailable' });
       continue;
     }
-    const seats = scoreSeats(st.seatMap, config.seatPrefs);
+    const seats = scoreSeats(st.seatMap, { ...config.seatPrefs, groupSize: outing.groupSize });
     if (seats.length === 0) {
-      rejected.push({ showtime: st, reason: 'no good seats left' });
+      rejected.push({ showtime: st, reason: outing.groupSize > 1 ? `no ${outing.groupSize} good seats together` : 'no good seats left' });
       continue;
     }
     const { bonus, reasons } = showtimeBonus(st, outing, config);

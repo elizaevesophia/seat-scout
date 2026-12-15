@@ -55,7 +55,8 @@
       "label": "Jeff & Kyle",
       "theaterBonus": {
         "amc-lincoln-square-13": 0.3
-      }
+      },
+      "partySize": 3
     }
   },
   "weights": {
