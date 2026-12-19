@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.20';
+const VERSION = '1.21';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -625,7 +625,7 @@ async function getShowtimes(wv, theater, day) {
     }
     try { return JSON.stringify(read()); } catch (e) { return JSON.stringify({ error: String(e) }); }
   })()`);
-  if (r.blocked) throw new Error(`AMC showed a bot check ("${r.title}").`);
+  if (r.blocked) throw new Error(`AMC showed a bot check ("${r.title}"). AMC’s site is blocking this phone’s connection for now. If you use a VPN, turn it off; otherwise try again later, or switch between Wi-Fi and cellular.`);
   if (!(r.showtimes || []).length && !(r.headings || []).length) throw new Error('the page came back empty');
   const seen = {};
   const showtimes = (r.showtimes || [])
