@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.21';
+const VERSION = '1.22';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -621,12 +621,13 @@ async function getShowtimes(wv, theater, day) {
       // A movie's title is only known once its title link is seen, so name every
       // showtime from the final map.
       out.forEach(function (s) { s.movie = movies[s.slug] || s.movie; });
-      return { title: title, showtimes: out, runtimes: runtimes, headings: names.slice(0, 60) };
+      return { title: title, showtimes: out, runtimes: runtimes, headings: names.slice(0, 60),
+               snippet: out.length ? '' : String((document.body && document.body.innerText) || '').replace(/\\s+/g, ' ').trim().slice(0, 120) };
     }
     try { return JSON.stringify(read()); } catch (e) { return JSON.stringify({ error: String(e) }); }
   })()`);
   if (r.blocked) throw new Error(`AMC showed a bot check ("${r.title}"). AMC’s site is blocking this phone’s connection for now. If you use a VPN, turn it off; otherwise try again later, or switch between Wi-Fi and cellular.`);
-  if (!(r.showtimes || []).length && !(r.headings || []).length) throw new Error('the page came back empty');
+  if (!(r.showtimes || []).length && !(r.headings || []).length) throw new Error(`the page came back empty; title "${r.title || ''}", text "${r.snippet || ''}"`);
   const seen = {};
   const showtimes = (r.showtimes || [])
     .filter((s) => !seen[s.id] && (seen[s.id] = 1))
