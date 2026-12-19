@@ -21,17 +21,20 @@ a.btn.alt{background:transparent;color:var(--ink);border:2px solid var(--hero)}
 button:focus-visible,a.btn:focus-visible{outline:3px solid #ff6f59;outline-offset:3px}
 #msg{min-height:1.4em;margin:8px 0 0;font-weight:600}
 #warn{display:none;background:#fff3cd;color:#5c4400;border-radius:10px;padding:12px;margin:16px 0 0}
-textarea{display:none;width:100%;height:120px;margin-top:10px;font:12px ui-monospace,monospace}
+textarea{display:block;width:100%;height:120px;margin-top:10px;font:12px ui-monospace,monospace}
 </style></head><body>
 <header><h1>Seat Scout</h1><p>Finds the best AMC seats for a movie. About 2 minutes to set up.</p></header>
 <main>
 <p id="warn">This link has no invite code in it. That's fine: Seat Scout will ask for your code (or your own Anthropic API key) when it first opens.</p>
 <div class="step"><span class="n">1</span><div><b>Get Scriptable</b><span class="soft">Free app that runs Seat Scout. Skip if you have it.</span>
 <a class="btn alt" href="https://apps.apple.com/app/scriptable/id1405459188">Open the App Store</a></div></div>
-<div class="step"><span class="n">2</span><div><b>Copy Seat Scout</b><span class="soft">This copies it and opens a new, empty script in Scriptable.</span>
-<button id="copy" type="button">Copy &amp; open Scriptable</button>
-<p id="msg" aria-live="polite"></p><textarea id="code" readonly></textarea></div></div>
-<div class="step"><span class="n">3</span><div><b>Paste, then tap ▶</b><span class="soft">Tap in the empty script, choose Paste, then tap ▶ at the bottom right. It names itself Seat Scout.</span></div></div>
+<div class="step"><span class="n">2</span><div><b>Copy Seat Scout</b><span class="soft">Copies the app so you can paste it into Scriptable.</span>
+<button id="copy" type="button">Copy Seat Scout</button>
+<p id="msg" aria-live="polite"></p>
+<a class="btn alt" id="open" href="scriptable:///add">Open Scriptable</a></div></div>
+<div class="step"><span class="n">3</span><div><b>Paste, then tap ▶</b><span class="soft">In the new empty script, tap once and choose Paste. If iPhone asks whether Scriptable can paste, tap Allow Paste. Then tap ▶ at the bottom right. It names itself Seat Scout.</span>
+<p class="soft">Paste came up empty? Come back here, press and hold the box below, tap Select All, then Copy, and try again.</p>
+<textarea id="code" readonly aria-label="Seat Scout code"></textarea></div></div>
 <div class="step"><span class="n">4</span><div><b>Just search, or Personalize</b><span class="soft">Personalize uses your calendar. For Google Calendar, add it to the iPhone Calendar first: Settings › Apps › Calendar › Calendar Accounts › Add Account › Google.</span></div></div>
 <p class="soft">Next time, open Seat Scout from Scriptable (or long-press it › Add to Home Screen). It updates itself. It never buys tickets: Reserve opens AMC with the seats picked and you check out yourself.</p>
 </main>
@@ -42,15 +45,18 @@ if(!invite)document.getElementById('warn').style.display='block';
 var loader=null,b=document.getElementById('copy'),m=document.getElementById('msg'),t=document.getElementById('code');
 fetch('loader.js',{cache:'no-store'}).then(function(r){return r.text();}).then(function(s){
   loader=s.replace("const INVITE = '';","const INVITE = '"+invite+"';");
+  t.value=loader;
 }).catch(function(){m.textContent='Couldn’t load Seat Scout. Check your connection and reload this page.';});
+function copied(){m.textContent='Copied. Now tap Open Scriptable.';}
 b.addEventListener('click',function(){
   if(!loader){m.textContent='Still loading, try again in a second.';return;}
-  navigator.clipboard.writeText(loader).then(function(){
-    m.textContent='Copied. Opening Scriptable…';
-    setTimeout(function(){location.href='scriptable:///add';},400);
-  }).catch(function(){
-    t.style.display='block';t.value=loader;t.focus();t.select();
-    m.textContent='Copy was blocked: the code is selected below. Tap Copy, then open Scriptable and tap +.';
+  // Copy only; the user opens Scriptable with a second tap, so leaving
+  // Safari can't interrupt the copy.
+  var p=navigator.clipboard&&navigator.clipboard.writeText?navigator.clipboard.writeText(loader):Promise.reject();
+  p.then(copied).catch(function(){
+    t.focus();t.setSelectionRange(0,t.value.length);
+    try{if(document.execCommand('copy')){copied();return;}}catch(e){}
+    m.textContent='Copy was blocked. Press and hold the box under step 3, tap Select All, then Copy.';
   });
 });
 </script>
