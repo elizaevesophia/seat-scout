@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Install Seat Scout</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0d1512);--ink:light-dark(#10201b,#e9f2ee);--soft:light-dark(#4d5d58,#a9bab4);--hero:#00463c;--line:light-dark(#dfe7e3,#24332e)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 -apple-system,system-ui,sans-serif}
+header{background:var(--hero);color:#fff;padding:28px 20px 24px}
+h1{font-size:30px;line-height:1.1;margin:0 auto 6px;max-width:560px}
+header p{margin:0 auto;max-width:560px;color:#e6f5c8}
+main{max-width:560px;margin:0 auto;padding:8px 20px 40px}
+.step{display:flex;gap:14px;padding:18px 0;border-bottom:1px solid var(--line)}
+.n{flex:none;width:30px;height:30px;border-radius:50%;background:var(--hero);color:#fff;font-weight:700;display:grid;place-items:center}
+.step div{flex:1}
+.step b{display:block}
+.soft{color:var(--soft);font-size:15px}
+a.btn,button{display:block;width:100%;margin-top:10px;padding:14px;border:0;border-radius:12px;background:var(--hero);color:#fff;font:600 17px -apple-system,system-ui,sans-serif;text-align:center;text-decoration:none;cursor:pointer}
+a.btn.alt{background:transparent;color:var(--ink);border:2px solid var(--hero)}
+button:focus-visible,a.btn:focus-visible{outline:3px solid #ff6f59;outline-offset:3px}
+#msg{min-height:1.4em;margin:8px 0 0;font-weight:600}
+#warn{display:none;background:#fff3cd;color:#5c4400;border-radius:10px;padding:12px;margin:16px 0 0}
+textarea{display:none;width:100%;height:120px;margin-top:10px;font:12px ui-monospace,monospace}
+</style></head><body>
+<header><h1>Seat Scout</h1><p>Finds the best AMC seats for a movie. About 2 minutes to set up.</p></header>
+<main>
+<p id="warn">This link has no invite code in it. That's fine: Seat Scout will ask for your code (or your own Anthropic API key) when it first opens.</p>
+<div class="step"><span class="n">1</span><div><b>Get Scriptable</b><span class="soft">Free app that runs Seat Scout. Skip if you have it.</span>
+<a class="btn alt" href="https://apps.apple.com/app/scriptable/id1405459188">Open the App Store</a></div></div>
+<div class="step"><span class="n">2</span><div><b>Copy Seat Scout</b><span class="soft">This copies it and opens a new, empty script in Scriptable.</span>
+<button id="copy" type="button">Copy &amp; open Scriptable</button>
+<p id="msg" aria-live="polite"></p><textarea id="code" readonly></textarea></div></div>
+<div class="step"><span class="n">3</span><div><b>Paste, then tap ▶</b><span class="soft">Tap in the empty script, choose Paste, then tap ▶ at the bottom right. It names itself Seat Scout.</span></div></div>
+<div class="step"><span class="n">4</span><div><b>Just search, or Personalize</b><span class="soft">Personalize uses your calendar. For Google Calendar, add it to the iPhone Calendar first: Settings › Apps › Calendar › Calendar Accounts › Add Account › Google.</span></div></div>
+<p class="soft">Next time, open Seat Scout from Scriptable (or long-press it › Add to Home Screen). It updates itself. It never buys tickets: Reserve opens AMC with the seats picked and you check out yourself.</p>
+</main>
+<script>
+// The invite code is in the link after "#", which browsers never send to a server.
+var invite=(new URLSearchParams(location.hash.slice(1)).get('c')||'').trim().toLowerCase().replace(/[^a-z0-9_-]/g,'');
+if(!invite)document.getElementById('warn').style.display='block';
+var loader=null,b=document.getElementById('copy'),m=document.getElementById('msg'),t=document.getElementById('code');
+fetch('loader.js',{cache:'no-store'}).then(function(r){return r.text();}).then(function(s){
+  loader=s.replace("const INVITE = '';","const INVITE = '"+invite+"';");
+}).catch(function(){m.textContent='Couldn’t load Seat Scout. Check your connection and reload this page.';});
+b.addEventListener('click',function(){
+  if(!loader){m.textContent='Still loading, try again in a second.';return;}
+  navigator.clipboard.writeText(loader).then(function(){
+    m.textContent='Copied. Opening Scriptable…';
+    setTimeout(function(){location.href='scriptable:///add';},400);
+  }).catch(function(){
+    t.style.display='block';t.value=loader;t.focus();t.select();
+    m.textContent='Copy was blocked: the code is selected below. Tap Copy, then open Scriptable and tap +.';
+  });
+});
+</script>
+</body></html>
