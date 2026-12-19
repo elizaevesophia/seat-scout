@@ -1,0 +1,1198 @@
+// Seat Scout for iPhone (Scriptable)
+// Tap, type the movie, get your best options. Your calendar and AMC's seat maps
+// are read right on this phone (no computer needed); Claude judges the options
+// against your preferences. It only looks at AMC: it never signs in or buys.
+
+const VERSION = '1.18';
+const MODEL = 'claude-opus-5-5';
+// Fast mode: Claude answers about 2.5x faster for twice the price per token
+// (roughly 40c a search instead of 20c). Set to false to go back to normal speed.
+const FAST = true;
+let fastOff = false; // set if the API ever refuses fast mode, for the rest of this run
+const KEY_NAME = 'seat_scout_anthropic_key';
+const BASE = 'https://www.amctheatres.com';
+const MARKET = 'new-york-city';
+const THEATERS = [
+  { slug: 'amc-lincoln-square-13', name: 'AMC Lincoln Square 13' },
+  { slug: 'amc-84th-street-6', name: 'AMC 84th Street 6' },
+  { slug: 'amc-empire-25', name: 'AMC Empire 25' },
+  { slug: 'amc-34th-street-14', name: 'AMC 34th Street 14' },
+  { slug: 'amc-kips-bay-15', name: 'AMC Kips Bay 15' },
+  { slug: 'amc-19th-st-east-6', name: 'AMC 19th St. East 6' },
+  { slug: 'amc-village-7', name: 'AMC Village 7' },
+];
+// [format, pattern matched against a lowercased label]. "Standard" marks a
+// plain section, so a Dolby label above it stops applying.
+const FORMAT_RULES = [
+  ['Dolby Cinema', 'dolby'],
+  ['IMAX', 'imax'],
+  ['Laser at AMC', 'laser at amc'],
+  ['PRIME', '\\bprime\\b'],
+  ['3D', '\\b(3d|reald)\\b'],
+  ['70mm', '\\b70\\s?mm\\b'],
+  ['ScreenX', 'screenx'],
+  ['4DX', '\\b4dx\\b'],
+  ['Standard', '^(digital|standard)\\b'],
+];
+const LOOKAHEAD_DAYS = 60;
+const MAX_SEATMAPS_PER_DAY = 8;
+const MAX_SEATMAPS = 24;
+const PREVIEWS_MIN = 25;
+// Seat geometry: same numbers as seat-scout on the Mac.
+const P = { idealDepth: 0.5, minDepth: 0.3, backPenalty: 0.3, edgePenalty: 0.35, depthWeight: 0.65, centerWeight: 0.35 };
+
+// Copy of the seat-picker preferences (2026-12-15). If a file named
+// "Seat Scout preferences.md" exists in Scriptable's iCloud folder, that is used instead.
+const DEFAULT_PREFERENCES = `# Seat & showtime preferences
+
+## Givens
+- Skips trailers. The user can arrive up to 25 min after the listed start (the film starts ~25 min after it). Arriving by listed start + 25 is on time.
+- AMC A-List. Price is irrelevant: never weigh it, never mention it.
+- The calendar is the source of truth for when and where the user is.
+
+## Hard limits (only the user lifts these, explicitly)
+- Not too close to the screen. Never the front 30% of rows.
+- No wheelchair, companion or other accessibility seats.
+- Calendar conflicts. Never propose a showtime that overlaps a calendar commitment, including travel time to and from it.
+- Workday. Work isn't on the calendar. On weekdays, nothing listed before ~4:00pm unless the user asks for a daytime showing.
+- Theaters that are out: (none yet; list any you never want, e.g. "AMC Orpheum 7").
+- Weekend mornings. The calendar is never open before noon on weekends. Only propose a weekend show starting before noon if it is the only option and the user asks for it.
+- No late show straight from work. Never propose a ~9pm weekday show that assumes the user goes directly from work and waits around for it.
+
+## Strong preferences (break only when the alternative is worse)
+- Weekdays: listed start 4:30pm or later. 4:00-4:30pm is acceptable when nothing later is good. Bend this before bending the 11:30pm end.
+- Over by 11:30pm. End = listed start + ~25 min previews + runtime. Ending later is "almost never", acceptable only when nothing earlier is good and the user would rather go late than wait or pivot. Say so plainly; never present a late show as a normal option.
+- Seat position. Dead center, about half-way back is ideal. Further back is fine and side seats are fine; closer to the screen drops off fast.
+- Seats together when going with others: N adjacent seats in one row. Splitting a group is a last resort, and only with the user's say-so.
+
+## Nice to have
+- Recliners. Loved. Worth a somewhat less central seat, not a worse distance from the screen.
+- Dolby. Depends on the movie: when the user asks for it, or for a big spectacle film; otherwise neutral.
+
+## Context
+- People you often go with: (e.g. "Sam lives near Lincoln Square 13: when meeting Sam, favour it, seats for 2").
+- Where the user is coming from / going next decides which theater is convenient: read it from the calendar events either side of the showtime.
+- Home: (your neighborhood, and the theaters closest to it with rough travel times).
+- Work: (where you usually are on weekday daytimes, and which theaters are easy from there; or "none").
+
+## Calendar reading
+Be thoughtful, not rule-based. An empty slot is not automatically a good time. Ask whether a real person would want to go then: how the day flows, what comes before and after, dead time to kill, early starts, late nights before work, travel days.
+- Busy = any timed event, including ones marked "free". Flights/trains mean out of town from departure until arrival back in New York.
+- Zoom/online events are still busy.
+- Events with a "?" in the title (e.g. "Dinner?") are tentative: maybe-busy. Still consider that slot, and say plainly when an option conflicts with one.
+- Buffer: travel time from the previous event's location to the theater (Manhattan-Manhattan ~20-30 min, Brooklyn-Manhattan ~35-50 min), and from the theater to the next event. If no location: weekdays before ~6pm assume work; otherwise home.
+- A movie already on the calendar means the user may already be seeing it: point that out.
+
+## Learned
+- Weekend mornings are never open; never a 9pm show straight from work.
+- A 10:30pm show was rejected (source of the 11:30pm rule).
+- Dolby is a format choice once a film is picked, not a taste signal.
+`;
+
+const JUDGING = `How to judge, from the user's own playbook:
+- Hard limits: never the front 30% of rows, no accessibility seats, available seats only, N seats together.
+- Seat grades are precomputed per showtime: Great = 40-65% of the way back and in the central half; Good = 40-85% back and not at the far edge; Poor = everything else that passes the hard limits (30-40% back, the very back, or the far edge). The screen shows the grade as a colored tag and always ranks Great above Good above Poor.
+- Weigh the whole option: seat grade first, then the strong preferences (over by 11:30pm, seats together), then convenience (where they're coming from and going), recliners, Dolby when it matters. Trade off like a person would: a Great seat at a slightly less convenient theater beats a Good seat around the corner; a Good seat that ends at 11:50 does not beat a Great seat tomorrow at 7.
+- Choose the day thoughtfully, not just the first open one. A good day for a movie: a free evening or afternoon with room on both sides, nothing early the next morning, not the day after a late night or travel, not wedged between plans. A day that is technically free but packed, or right before an early start, is a worse day even with great seats. Tentative ("?") events count for a little.
+- Make the choice meaningful: when good options exist on more than one day, give each option on a different day (the best showtime and theater for that day), so the user is choosing between days. Only give two times on the same day if the user asked for that one day, or no other checked day has anything good. In "fit", say in a few words why that day works (e.g. "Free evening, nothing early Sat").
+- Answer with one of three outcomes. A: good options exist: up to 3, best first, where best weighs the day and the seats together; the headline names the day you'd pick and why in a few words, e.g. "Sat 1/2: free evening, great seats". B: nothing good on the day they asked: say why in a few words and lead with the first good date. C: nothing good fits: the headline says so, "checked" lists what was looked at in a few words, and "alternatives" gives tappable next tries (the first one fixes whatever is binding: the calendar, the seats, the 11:30pm end, the format or the group). No paragraphs: the screen shows these as bullets and buttons.
+- Only state what the scan data shows. If a day or theater wasn't checked, say it wasn't checked and never guess why (no "not on sale yet"). Formats come from AMC's own labels in the data.
+- Never mention price. They read this on a phone: short, concrete, no filler.`;
+
+// ---------- small helpers ----------
+const pad = (n) => String(n).padStart(2, '0');
+const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const hm = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+const mins = (s) => { const [h, m] = String(s).split(':').map(Number); return h * 60 + (m || 0); };
+const wk = (d) => d.toLocaleDateString('en-US', { weekday: 'short' });
+const stamp = (d) => `${wk(d)} ${ymd(d)} ${hm(d)}`;
+const END_SCRIPT = '<' + '/script>';
+
+// Every slow step gets a time limit, so a hang becomes an error you can report.
+const sleep = (ms) => new Promise((r) => Timer.schedule(ms, false, r));
+
+function withTimeout(promise, ms, what) {
+  return new Promise((resolve, reject) => {
+    const t = Timer.schedule(ms, false, () => reject(new Error(`${what} took longer than ${Math.round(ms / 1000)}s`)));
+    promise.then((v) => { t.invalidate(); resolve(v); }, (e) => { t.invalidate(); reject(e); });
+  });
+}
+
+function to24h(text) {
+  const m = /(\d{1,2}):(\d{2})\s*([ap])?/i.exec(text || '');
+  if (!m) return null;
+  let h = Number(m[1]);
+  const ap = (m[3] || '').toLowerCase();
+  if (ap === 'p' && h < 12) h += 12;
+  if (ap === 'a' && h === 12) h = 0;
+  return `${pad(h)}:${m[2]}`;
+}
+function prettyTime(hhmm) {
+  const [h, m] = hhmm.split(':').map(Number);
+  return `${((h + 11) % 12) + 1}:${pad(m)}${h < 12 ? 'am' : 'pm'}`;
+}
+// "2 HR 31 MIN", "2 hr", "151 min" -> minutes, or 0.
+function parseRuntime(text) {
+  const t = String(text || '');
+  const hm = /(\d)\s*hrs?\b(?:\s*(\d{1,2})\s*min)?/i.exec(t);
+  if (hm) return Number(hm[1]) * 60 + Number(hm[2] || 0);
+  const m = /\b(\d{2,3})\s*min/i.exec(t);
+  return m ? Number(m[1]) : 0;
+}
+// Listed start + trailers + the film = when you walk out.
+function endOf(startHHMM, runtimeMin) {
+  const t = mins(startHHMM) + PREVIEWS_MIN + runtimeMin;
+  return prettyTime(`${pad(Math.floor(t / 60) % 24)}:${pad(t % 60)}`);
+}
+function dateAt(day, hhmm) {
+  const [y, mo, d] = day.split('-').map(Number);
+  const [h, mi] = hhmm.split(':').map(Number);
+  return new Date(y, mo - 1, d, h, mi);
+}
+
+// Rules agreed after the preferences file was first saved on the phone. Each is
+// added to that file once (so your own edits there are kept), matched by `key`.
+const PREFERENCE_ADDITIONS = [
+  { key: 'tentative', text: '- Events with a "?" in the title (e.g. "Dinner?") are tentative: maybe-busy. Still consider that slot, and say plainly when an option conflicts with one. (Agreed 2026-12-17.)' },
+];
+
+async function loadPreferences() {
+  try {
+    const fm = FileManager.iCloud();
+    const path = fm.joinPath(fm.documentsDirectory(), 'Seat Scout preferences.md');
+    if (fm.fileExists(path)) {
+      await fm.downloadFileFromiCloud(path);
+      let text = fm.readString(path);
+      const missing = PREFERENCE_ADDITIONS.filter((a) => !text.toLowerCase().includes(a.key));
+      if (text && missing.length) {
+        text = `${text.trimEnd()}\n\n## Added later\n${missing.map((a) => a.text).join('\n')}\n`;
+        fm.writeString(path, text);
+      }
+      if (text && text.trim()) return text;
+    } else {
+      fm.writeString(path, DEFAULT_PREFERENCES);
+    }
+  } catch (e) { /* iCloud off: use the built-in copy */ }
+  return DEFAULT_PREFERENCES;
+}
+
+// ---------- the screen you see ----------
+const SCREEN_HTML = `<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+body{font:17px/1.45 -apple-system,system-ui,sans-serif;margin:0;background:#fff;color:#10201b}
+header{background:#00463c;color:#fff;padding:22px 18px 18px}
+h1{margin:0;font-size:30px;line-height:1.05}
+#sub{color:#e6f5c8;margin-top:6px;font-size:15px}
+main{padding:16px 16px 110px}
+.past{border-left:3px solid #00463c;padding:2px 0 2px 10px;margin:0 0 12px;font-size:15px}
+.past .u{font-weight:600}.past .a{color:#4d5d58}
+form{position:fixed;left:0;right:0;bottom:0;display:flex;gap:8px;padding:10px 12px calc(10px + env(safe-area-inset-bottom));background:#fff;border-top:1px solid #d5dedb}
+form input{flex:1;font:17px -apple-system,system-ui,sans-serif;padding:11px 12px;border-radius:10px;border:1px solid #b8c6c1;background:#fff;color:inherit;min-width:0}
+form button{font:600 16px -apple-system,system-ui,sans-serif;padding:0 16px;border:0;border-radius:10px;background:#00463c;color:#fff}
+.head{font-weight:700;font-size:19px;margin:4px 0 14px}
+.card{background:#f2f5f3;border-radius:14px;padding:14px;margin:0 0 12px}
+.top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.t{font-weight:700;font-size:18px}.w{margin-top:2px;font-weight:600;color:#00463c}
+.d{margin-top:8px}.f{margin-top:4px;color:#4d5d58;font-size:15px}
+.hd{display:flex;gap:14px;align-items:center}
+.g{display:inline-flex;align-items:center;gap:6px;font-size:14px;font-weight:700;padding:3px 10px 3px 8px;border-radius:99px;margin-right:8px}
+.g i{width:9px;height:9px;border-radius:50%}
+.gGreat{background:#dff3e6;color:#13693a}.gGreat i{background:#1f9d55}
+.gGood{background:#fbf0cc;color:#7a5a00}.gGood i{background:#d9a514}
+.gPoor{background:#fbe0dc;color:#9b2c1d}.gPoor i{background:#d64532}
+.sl{margin-top:8px;display:flex;align-items:center;font-weight:600}
+.seatmap{flex:none;display:grid;grid-template-columns:repeat(7,6px);gap:2px;padding:12px 7px 7px;border-radius:9px;background:#e3e9e6;position:relative}
+.seatmap:before{content:'';position:absolute;left:8px;right:8px;top:4px;height:3px;border-radius:2px;background:#8b9a95}
+.seatmap b{height:5px;border-radius:1.5px;background:#b9c5c1}.seatmap b.front{opacity:.35}
+.seatmap b.cGreat{background:#1f9d55}.seatmap b.cGood{background:#d9a514}.seatmap b.cPoor{background:#d64532}
+a.cal{flex:none;width:52px;padding:12px 0;font-size:18px}
+a.sh{flex:none;padding:12px 14px}
+.chk{margin:0 0 12px;padding-left:20px;color:#4d5d58;font-size:15px}.chk li{margin:2px 0}
+.alts{display:flex;flex-wrap:wrap;gap:8px;margin:4px 0 16px}.alts a{padding:9px 14px;border-radius:99px;border:1px solid #00463c;color:#00463c;text-decoration:none;font-weight:600;font-size:15px}
+.warn{margin-top:6px;font-size:15px;color:#8a4b00}
+.done a.dbg{background:none;color:#7b8a85;font-size:13px;font-weight:400;text-decoration:underline;padding:4px 0}
+.note{color:#4d5d58;font-size:15px;margin:6px 0 16px}
+.row{display:flex;gap:8px;margin-top:12px}
+a.b{flex:1;display:block;text-align:center;padding:12px;border-radius:10px;background:#00463c;color:#fff;text-decoration:none;font-weight:600}
+a.b.alt{background:transparent;color:inherit;border:1px solid currentColor}
+a.b.reload{margin:0 0 16px}
+.log div{color:#4d5d58;font-size:15px;padding:3px 0}
+.log div:last-child{color:inherit;font-weight:600}
+.done .log div:last-child{color:#4d5d58;font-weight:400}
+@media(prefers-color-scheme:dark){body{background:#0d1512;color:#e9f2ee}.card{background:#16211d}.seatmap{background:#22302b}.seatmap b{background:#3c4c46}.chk{color:#a9bab4}.alts a{border-color:#7fd1b9;color:#7fd1b9}.w{color:#7fd1b9}.warn{color:#f0b35a}.f,.note,.log div,.past .a{color:#a9bab4}form{background:#0d1512;border-color:#24332e}form input{background:#16211d;border-color:#33463f}}
+</style></head><body><header><h1>Seat Scout</h1><div id="sub"></div></header><main id="m"></main>
+<form id="f"><input id="q" autocomplete="off" enterkeyhint="send" placeholder="What do you want to see?"><button>Send</button></form>
+<script>
+document.getElementById('f').addEventListener('submit',function(e){
+  e.preventDefault();
+  var q=document.getElementById('q'),v=q.value.trim();
+  if(!v)return;
+  q.value='';q.blur();
+  location.href='seatscout://ask/'+encodeURIComponent(v);
+});
+function el(tag, cls, text){var e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e;}
+function btn(cls, text, href){var a=el('a',cls,text);a.href=href;return a;}
+function render(s){
+  document.getElementById('sub').textContent=s.sub||'';
+  var m=document.getElementById('m');m.innerHTML='';
+  document.body.className=s.done?'done':'';
+  document.getElementById('q').placeholder=s.placeholder||'Reply, e.g. \\u201cwhat about Saturday?\\u201d';
+  (s.past||[]).forEach(function(p){
+    var d=el('div','past');d.appendChild(el('div','u',p.user));if(p.answer)d.appendChild(el('div','a',p.answer));m.appendChild(d);
+  });
+  if(s.you)m.appendChild(el('div','past',null)).appendChild(el('div','u',s.you));
+  if(s.headline)m.appendChild(el('div','head',s.headline));
+  (s.options||[]).forEach(function(o,i){
+    var v=o.view||{}, k=v.grade||'';
+    var c=el('div','card'), hd=el('div','hd');
+    if(v.pos){
+      // The seat map in miniature: screen on top, faded front rows you never
+      // sit in, and your seats lit up in the grade's color.
+      var g=el('div','seatmap'), rr=Math.max(0,Math.min(5,Math.round(v.pos[0]*5))), n=Math.min(3,v.n||1);
+      var c0=Math.max(0,Math.min(7-n,Math.round((Math.max(-1,Math.min(1,v.pos[1]))+1)*3)-Math.floor((n-1)/2)));
+      for(var y=0;y<6;y++)for(var x=0;x<7;x++){
+        var b=el('b',y<2?'front':'');
+        if(y===rr&&x>=c0&&x<c0+n)b.className='c'+k;
+        g.appendChild(b);
+      }
+      hd.appendChild(g);
+    }
+    var tx=el('div');
+    tx.appendChild(el('div','t',o.day+' \\u00b7 '+o.time));
+    tx.appendChild(el('div','w',o.theater+(o.format?' \\u00b7 '+o.format:'')));
+    hd.appendChild(tx);c.appendChild(hd);
+    var sl=el('div','sl');
+    if(k){var pill=el('span','g g'+k);pill.appendChild(el('i'));pill.appendChild(document.createTextNode(k));sl.appendChild(pill);}
+    sl.appendChild(document.createTextNode(o.seats));
+    c.appendChild(sl);
+    c.appendChild(el('div','f','Out '+o.out+(o.fit?' \\u00b7 '+o.fit:'')));
+    if(o.headsUp)c.appendChild(el('div','warn','\\u26a0\\ufe0e '+o.headsUp));
+    var r=el('div','row');
+    r.appendChild(btn('b','Reserve','seatscout://reserve/'+i));
+    r.appendChild(btn('b alt cal',o.added?'\\u2713':'\\ud83d\\udcc5','seatscout://add/'+i));
+    r.appendChild(btn('b alt sh','Share','seatscout://share/'+i));
+    c.appendChild(r);m.appendChild(c);
+  });
+  if(s.checked&&s.checked.length){var ul=el('ul','chk');s.checked.forEach(function(x){ul.appendChild(el('li',null,x));});m.appendChild(el('div','f','Checked:'));m.appendChild(ul);}
+  if(s.note)m.appendChild(el('div','note',s.note));
+  if(s.alternatives&&s.alternatives.length){
+    m.appendChild(el('div','f',s.options&&s.options.length?'Or try:':'Try instead:'));
+    var al=el('div','alts');
+    s.alternatives.forEach(function(a){al.appendChild(btn('',a.label,'seatscout://ask/'+encodeURIComponent(a.ask)));});
+    m.appendChild(al);
+  }
+  if(s.reload)m.appendChild(btn('b reload','\\u21bb Reload','seatscout://reload'));
+  if(s.log&&s.log.length){var l=el('div','log');s.log.forEach(function(x){l.appendChild(el('div',null,x));});m.appendChild(l);}
+  if(s.startOver&&s.done)m.appendChild(btn('b alt dbg','Start over with a new movie','seatscout://reset'));
+  if(s.debug)m.appendChild(btn('b alt dbg','Copy debug report','seatscout://debug'));
+}
+${END_SCRIPT}</body></html>`;
+
+const state = { sub: '', log: [], options: [], headline: '', note: '', debug: true, done: false };
+const report = { version: VERSION, steps: [] };
+const screen = new WebView();
+let picks = []; // showtime data behind each option
+
+async function draw() {
+  saveSession();
+  try { await screen.evaluateJavaScript(`render(${JSON.stringify(state)})`); } catch (e) { /* screen closed */ }
+}
+
+// The session is saved on this phone as it goes: the conversation, the
+// results on screen, and every listing and seat map already read. If iOS
+// closes Scriptable while you're in another app, opening Seat Scout again
+// brings it all back, and an unfinished search carries on from where it was.
+// Listings and seat maps are kept for a few hours, so later searches reuse them.
+const SESSION_HOURS = 4;
+const sessionPath = () => { const fm = FileManager.local(); return fm.joinPath(fm.documentsDirectory(), 'seat-scout-session.json'); };
+function saveSession() {
+  if (!convo.length) return;
+  try {
+    FileManager.local().writeString(sessionPath(), JSON.stringify({
+      savedAt: Date.now(), convo, cache, state,
+      picks: picks.map((p) => ({ ...p, start: p.start.toISOString() })),
+    }));
+  } catch (e) { /* not worth stopping for */ }
+}
+function loadSession() {
+  try {
+    const fm = FileManager.local();
+    if (!fm.fileExists(sessionPath())) return null;
+    const s = JSON.parse(fm.readString(sessionPath()));
+    return Date.now() - s.savedAt < SESSION_HOURS * 3600000 && s.convo && s.convo.length ? s : null;
+  } catch (e) { return null; }
+}
+function forgetSession() {
+  try { FileManager.local().remove(sessionPath()); } catch (e) { /* already gone */ }
+}
+
+// Share an option, e.g. to check with a friend before booking.
+async function shareOption(i) {
+  const p = picks[i], o = state.options[i];
+  if (!p || !o) return;
+  try { await ShareSheet.present([`${p.movie}: ${optText(o)}\n${p.url.replace(/\/seats$/, '')}`]); } catch (e) { /* cancelled */ }
+}
+const t0 = Date.now();
+async function say(line) {
+  state.log.push(line);
+  report.steps.push({ at: `${Math.round((Date.now() - t0) / 1000)}s`, status: line });
+  await draw();
+}
+
+screen.shouldAllowRequest = (req) => {
+  const url = String(req.url || '');
+  if (!url.startsWith('seatscout://')) return true;
+  const [, action, idx] = url.replace('seatscout://', '/').split('/');
+  if (action === 'debug') { Pasteboard.copy(JSON.stringify(report, null, 2)); return false; }
+  if (action === 'reload') { search(); return false; }
+  if (action === 'reset') { startOver(); return false; }
+  if (action === 'ask') {
+    let text = '';
+    try { text = decodeURIComponent(idx || '').trim(); } catch (e) { text = ''; }
+    if (text) startTurn(text);
+    return false;
+  }
+  const pick = picks[Number(idx)];
+  if (!pick) return false;
+  if (action === 'open') Safari.open(pick.url);
+  if (action === 'reserve') reserve(Number(idx));
+  if (action === 'share') shareOption(Number(idx));
+  if (action === 'add') addToCalendar(Number(idx));
+  return false;
+};
+
+// Reserve: AMC's own seat page, inside Seat Scout, with the recommended seats
+// already selected. You check them and tap AMC's Continue yourself: Seat Scout
+// never goes past seat selection. Log in to AMC here once; it stays logged in.
+async function reserve(i) {
+  const p = picks[i];
+  if (!p) return;
+  const wv = new WebView();
+  const shown = wv.present(true);
+  try {
+    await withTimeout(wv.loadURL(p.url), 30000, 'Loading AMC');
+    const ready = await waitUntil(wv, `(function(){var m=document.querySelector('[aria-label*="Seat Selection" i]');return !!m&&m.querySelectorAll('input').length>10;})()`, 15000);
+    if (!ready) throw new Error('the seat map did not appear');
+    await sleep(500);
+    const got = [], taken = [];
+    for (const name of p.seats || []) {
+      const r = await withTimeout(wv.evaluateJavaScript(`(function(){
+        var el=document.querySelector('[aria-label*="Seat Selection" i] input[name="${name}"]');
+        if(!el||el.disabled)return 'taken';
+        if(!el.checked)el.click();
+        return 'ok';})()`, false), 5000, 'Selecting seats');
+      (r === 'ok' ? got : taken).push(name);
+      await sleep(350);
+    }
+    const msg = !p.seats || !p.seats.length ? 'Pick your seats, then tap Continue.'
+      : taken.length ? `${taken.join(', ')} ${taken.length === 1 ? 'was' : 'were'} just taken.${got.length ? ` Selected ${got.join(', ')}.` : ''} Pick nearby seats, then tap Continue.`
+      : `Seat Scout selected ${got.join(', ')}. Check them, then tap Continue.`;
+    await wv.evaluateJavaScript(`(function(){var b=document.createElement('div');b.textContent=${JSON.stringify(msg + ' (Tap to hide.)')};
+      b.style.cssText='position:fixed;left:12px;right:12px;top:12px;z-index:2147483647;background:#00463c;color:#fff;font:600 15px -apple-system,sans-serif;padding:12px 14px;border-radius:12px;box-shadow:0 4px 16px rgba(0,0,0,.3)';
+      b.onclick=function(){b.remove();};document.body.appendChild(b);setTimeout(function(){b.remove();},12000);})()`, false);
+  } catch (e) {
+    try {
+      await wv.evaluateJavaScript(`(function(){var b=document.createElement('div');b.textContent=${JSON.stringify(`Couldn't pre-select seats (${e.message || e}). Pick ${(p.seats || []).join(', ') || 'your seats'} by hand.`)};b.style.cssText='position:fixed;left:12px;right:12px;top:12px;z-index:2147483647;background:#8a2d12;color:#fff;font:600 15px -apple-system,sans-serif;padding:12px 14px;border-radius:12px';b.onclick=function(){b.remove();};document.body.appendChild(b);})()`, false);
+    } catch (e2) { /* page didn't load; the sheet still lets you see what happened */ }
+  }
+  await shown;
+}
+
+// One option as plain text, for calendar notes, the conversation, and pop-ups.
+function optText(o) {
+  return [`${o.day} ${o.time}, ${o.theater}${o.format ? ` (${o.format})` : ''}`, `${o.view ? `${o.view.grade} seats` : 'seats'}: ${o.seats}`, `out ${o.out}`, o.fit, o.headsUp].filter(Boolean).join(' · ');
+}
+
+async function addToCalendar(i) {
+  const p = picks[i];
+  if (!p || state.options[i].added) return;
+  try {
+    const ev = new CalendarEvent();
+    ev.title = p.movie;
+    ev.location = p.theater;
+    ev.startDate = p.start;
+    ev.endDate = new Date(p.start.getTime() + (PREVIEWS_MIN + (p.runtime || 120)) * 60000);
+    ev.notes = `Listed start ${prettyTime(hm(p.start))} (film ~${PREVIEWS_MIN} min later). ${optText(state.options[i])}\n${p.url}`;
+    ev.calendar = await Calendar.defaultForEvents();
+    ev.save();
+    state.options[i].added = true;
+  } catch (e) {
+    state.note = `Couldn't add to your calendar: ${e}`;
+  }
+  await draw();
+}
+
+// ---------- Claude ----------
+async function getKey() {
+  if (Keychain.contains(KEY_NAME)) return Keychain.get(KEY_NAME);
+  const a = new Alert();
+  a.title = 'One-time setup';
+  a.message = 'Paste your Anthropic API key (platform.claude.com, API keys). It stays in this phone’s keychain.';
+  a.addSecureTextField('sk-ant-…');
+  a.addAction('Save');
+  a.addCancelAction('Cancel');
+  if ((await a.presentAlert()) === -1) return null;
+  const key = a.textFieldValue(0).trim();
+  if (!key) return null;
+  Keychain.set(KEY_NAME, key);
+  return key;
+}
+
+async function askClaude(key, system, user, schema, effort) {
+  const fast = FAST && !fastOff;
+  try { return await askClaudeOnce(key, system, user, schema, effort, fast); } catch (e) {
+    // Fast mode busy or unavailable: same request at normal speed.
+    if (!fast || /declined|authentication|invalid x-api-key/i.test(String(e))) throw e;
+    if (/speed|fast/i.test(String(e))) fastOff = true;
+    report.fastFallback = String(e).slice(0, 200);
+    return askClaudeOnce(key, system, user, schema, effort, false);
+  }
+}
+async function askClaudeOnce(key, system, user, schema, effort, fast) {
+  const req = new Request('https://api.anthropic.com/v1/messages');
+  req.method = 'POST';
+  req.timeoutInterval = 300;
+  req.headers = {
+    'x-api-key': key,
+    'anthropic-version': '2023-06-01',
+    'anthropic-beta': 'server-side-fallback-2026-07-01',
+    'content-type': 'application/json',
+  };
+  req.body = JSON.stringify({
+    model: MODEL,
+    max_tokens: 16000,
+    system,
+    messages: [{ role: 'user', content: user }],
+    output_config: { effort, format: { type: 'json_schema', schema } },
+    fallbacks: 'default',
+    ...(fast ? { speed: 'fast' } : {}),
+  });
+  const began = Date.now();
+  const res = await withTimeout(req.loadJSON(), 150000, 'Claude');
+  if (res.usage) {
+    (report.claude = report.claude || []).push({ effort, secs: Math.round((Date.now() - began) / 1000),
+      speed: res.usage.speed || (fast ? 'fast?' : 'standard'), tokensIn: res.usage.input_tokens, tokensOut: res.usage.output_tokens });
+  }
+  if (res.type === 'error') {
+    if (res.error && res.error.type === 'authentication_error') Keychain.remove(KEY_NAME);
+    throw new Error(`Claude: ${res.error ? res.error.message : 'error'}`);
+  }
+  if (res.stop_reason === 'refusal') throw new Error('Claude declined this request.');
+  const text = (res.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
+  return JSON.parse(text);
+}
+
+// ---------- calendar ----------
+// Just the calendar lines for the given days and the day before and after each,
+// plus all-day events (trips span days). Keeps the choosing step small.
+function calendarNear(calendar, dates) {
+  const keep = new Set();
+  for (const d of dates) for (const k of [-1, 0, 1]) keep.add(ymd(new Date(dateAt(d, '12:00').getTime() + k * 86400000)));
+  return String(calendar || '').split('\n').filter((l) => / all day /.test(l) || [...keep].some((d) => l.includes(d))).join('\n');
+}
+async function readCalendar() {
+  const start = new Date(); start.setHours(0, 0, 0, 0);
+  const end = new Date(start.getTime() + LOOKAHEAD_DAYS * 86400000);
+  const events = await withTimeout(CalendarEvent.between(start, end), 30000, 'Reading the calendar');
+  return events
+    .sort((a, b) => a.startDate - b.startDate)
+    .map((e) => e.isAllDay
+      ? `${wk(e.startDate)} ${ymd(e.startDate)} all day to ${ymd(e.endDate)}: ${e.title}${e.location ? ' @ ' + e.location : ''}`
+      : `${stamp(e.startDate)}-${hm(e.endDate)}: ${e.title}${e.location ? ' @ ' + e.location : ''}`)
+    .join('\n');
+}
+
+// ---------- AMC, read in a hidden browser on this phone ----------
+// A few hidden browsers work side by side, so pages load in parallel.
+const POOL_SIZE = 3;
+const freePages = Array.from({ length: POOL_SIZE }, () => new WebView());
+const waitingForPage = [];
+async function withPage(fn) {
+  const wv = freePages.pop() || (await new Promise((r) => waitingForPage.push(r)));
+  try { return await fn(wv); } finally {
+    const next = waitingForPage.shift();
+    if (next) next(wv); else freePages.push(wv);
+  }
+}
+
+// Pages are read with quick one-shot checks driven from here, not timers inside
+// the page: a hidden page's own timers can stall, which left a read hanging.
+async function pageEval(wv, js) {
+  return JSON.parse(await withTimeout(wv.evaluateJavaScript(js, false), 15000, 'Reading the AMC page'));
+}
+async function waitUntil(wv, testJs, ms) {
+  const start = Date.now();
+  while (Date.now() - start < ms) {
+    try { if (await withTimeout(wv.evaluateJavaScript(testJs, false), 4000, 'check')) return true; } catch (e) { /* still loading */ }
+    await sleep(400);
+  }
+  return false;
+}
+async function openPage(wv, url) {
+  await withTimeout(wv.loadURL(url), 30000, 'Loading AMC');
+}
+
+// Returns every showtime on the page, for every movie, so a listing loaded once
+// serves any title (and any follow-up about another movie) without reloading.
+// Which formats each theater has shown (Dolby, IMAX, Laser...), remembered on
+// this phone across searches, so a Dolby-only search skips theaters without it.
+const formatsPath = () => { const fm = FileManager.local(); return fm.joinPath(fm.documentsDirectory(), 'seat-scout-formats.json'); };
+function knownFormats() {
+  try { const fm = FileManager.local(); return fm.fileExists(formatsPath()) ? JSON.parse(fm.readString(formatsPath())) : {}; } catch (e) { return {}; }
+}
+function noteFormats(slug, showtimes) {
+  try {
+    const all = knownFormats();
+    const seen = new Set((all[slug] && all[slug].formats) || []);
+    showtimes.forEach((s) => (s.formats || []).forEach((f) => seen.add(f)));
+    all[slug] = { formats: [...seen].sort(), pages: ((all[slug] && all[slug].pages) || 0) + 1 };
+    FileManager.local().writeString(formatsPath(), JSON.stringify(all));
+  } catch (e) { /* not worth stopping for */ }
+}
+
+async function getShowtimes(wv, theater, day) {
+  const url = `${BASE}/movie-theatres/${MARKET}/${theater.slug}/showtimes/all/${day}/${theater.slug}/all`;
+  await openPage(wv, url);
+  // Read the page top to bottom, the way a person does: a movie's title comes
+  // first, then its format sections ("Dolby Cinema at AMC", "Digital", ...),
+  // each followed by its showtimes. Every showtime belongs to the movie and the
+  // format label seen most recently above it. Labels may be text, image alt
+  // text, or an icon's accessible name, in any capitalization.
+  await waitUntil(wv, `document.querySelectorAll('a[href*="/showtimes/"]').length > 0 || /attention required|just a moment|access denied|forbidden/i.test(document.title)`, 10000);
+  await sleep(800);
+  const r = await pageEval(wv, `(function () {
+    var FORMATS = ${JSON.stringify(FORMAT_RULES)};
+    function fmtOf(text) {
+      var low = String(text || '').toLowerCase().trim(), out = [];
+      FORMATS.forEach(function (f) { if (new RegExp(f[1]).test(low)) out.push(f[0]); });
+      return out;
+    }
+    function ownLabel(el) {
+      var t = el.children.length === 0 ? (el.textContent || '') : '';
+      ['alt', 'aria-label', 'title'].forEach(function (k) { var v = el.getAttribute && el.getAttribute(k); if (v) t += ' ' + v; });
+      return t.trim();
+    }
+    function notStandard(list) { return list.filter(function (f) { return f !== 'Standard'; }); }
+    function read() {
+      var title = document.title;
+      if (/attention required|just a moment|access denied|forbidden/i.test(title)) return { blocked: true, title: title };
+      var out = [], movies = {}, runtimes = {};
+      var curSlug = '', curMovie = '', curFmt = [], curLabel = '';
+      var all = document.body.getElementsByTagName('*');
+      for (var i = 0; i < all.length; i++) {
+        var el = all[i];
+        var href = el.tagName === 'A' ? (el.getAttribute('href') || '') : '';
+        var mm = href ? /\\/movies\\/([^/?#]+)/.exec(href) : null;
+        if (mm) {
+          var slug = mm[1].replace(/-\\d+$/, ''), name = (el.innerText || '').trim();
+          // Generic link text ("Movie Info", "Trailer"...) is not a title.
+          if (/^(movie info|more info|details|trailer|watch trailer|buy tickets|get tickets|see all)$/i.test(name)) name = '';
+          if (slug !== curSlug) { curSlug = slug; curFmt = []; curLabel = ''; curMovie = name || slug.replace(/-/g, ' '); }
+          else if (name && curMovie === slug.replace(/-/g, ' ')) curMovie = name;
+          movies[curSlug] = curMovie;
+          if (!runtimes[curSlug]) {
+            for (var p = el, j = 0; j < 5 && p; j++, p = p.parentElement) {
+              var txt = p.innerText || '';
+              if (txt.length > 800) break;
+              var rt = /\\b(\\d)\\s*hrs?\\b(\\s*(\\d{1,2})\\s*min)?|\\b(\\d{2,3})\\s*min\\b/i.exec(txt);
+              if (rt) { runtimes[curSlug] = rt[0]; break; }
+            }
+          }
+          continue;
+        }
+        var sm = href ? /\\/showtimes\\/(\\d+)/.exec(href) : null;
+        if (sm) {
+          if (!curSlug) continue;
+          var own = notStandard(fmtOf((el.innerText || '') + ' ' + (el.getAttribute('aria-label') || '')));
+          out.push({ id: sm[1], movie: curMovie, slug: curSlug, time: (el.innerText || el.getAttribute('aria-label') || '').trim(),
+                     formats: own.length ? own : notStandard(curFmt), section: curLabel.slice(0, 60) });
+          continue;
+        }
+        var lb = ownLabel(el);
+        if (lb && lb.length < 80) { var f = fmtOf(lb); if (f.length) { curFmt = f; curLabel = lb; } }
+      }
+      var names = Object.keys(movies).map(function (k) { return movies[k]; });
+      // A movie's title is only known once its title link is seen, so name every
+      // showtime from the final map.
+      out.forEach(function (s) { s.movie = movies[s.slug] || s.movie; });
+      return { title: title, showtimes: out, runtimes: runtimes, headings: names.slice(0, 60) };
+    }
+    try { return JSON.stringify(read()); } catch (e) { return JSON.stringify({ error: String(e) }); }
+  })()`);
+  if (r.blocked) throw new Error(`AMC showed a bot check ("${r.title}").`);
+  if (!(r.showtimes || []).length && !(r.headings || []).length) throw new Error('the page came back empty');
+  const seen = {};
+  const showtimes = (r.showtimes || [])
+    .filter((s) => !seen[s.id] && (seen[s.id] = 1))
+    .map((s) => ({ ...s, start: to24h(s.time) }))
+    .filter((s) => s.start);
+  noteFormats(theater.slug, showtimes);
+  return { showtimes, runtimes: r.runtimes || {}, headings: r.headings || [], error: r.error };
+}
+
+async function getSeats(wv, id) {
+  await openPage(wv, `${BASE}/showtimes/${id}/seats`);
+  await waitUntil(wv, `(function(){var m=document.querySelector('[aria-label*="Seat Selection" i]');return !!m&&m.querySelectorAll('input').length>10;})()`, 12000);
+  return pageEval(wv, `(function () {
+    function findMap() { return document.querySelector('[aria-label*="Seat Selection" i]'); }
+    function read() {
+      var map = findMap();
+      if (!map) return { error: 'no seat map on page', title: document.title };
+      var seats = [];
+      map.querySelectorAll('[role="row"]').forEach(function (row, r) {
+        Array.prototype.forEach.call(row.children, function (cell, c) {
+          var input = cell.querySelector('input');
+          if (!input) return;
+          var label = input.getAttribute('aria-label') || '';
+          var occupied = input.disabled || /^occupied/i.test(label) || /not-allowed/.test((input.closest('label') || {}).className || '');
+          seats.push({ n: input.name, k: label.replace(/^occupied\\s*/i, '').replace(new RegExp('\\\\s*' + input.name + '$'), ''), r: r, c: c, a: !occupied });
+        });
+      });
+      return { seats: seats };
+    }
+    try { return JSON.stringify(read()); } catch (e) { return JSON.stringify({ error: String(e) }); }
+  })()`);
+}
+
+// Best blocks of N seats together, graded the way the playbook grades them.
+function analyze(seats, groupSize) {
+  if (!seats || !seats.length) return null;
+  const rows = seats.map((s) => s.r), cols = seats.map((s) => s.c);
+  const minRow = Math.min(...rows), rowSpan = Math.max(1, Math.max(...rows) - minRow);
+  const minCol = Math.min(...cols), maxCol = Math.max(...cols);
+  const center = (minCol + maxCol) / 2, half = Math.max(0.5, (maxCol - minCol) / 2);
+  const ok = (s) => s.a && !/wheelchair|companion|accessib|\bada\b|handicap/i.test(s.k);
+  const byRow = {};
+  for (const s of seats) (byRow[s.r] = byRow[s.r] || []).push(s);
+  const blocks = [];
+  for (const r of Object.keys(byRow)) {
+    const row = byRow[r].sort((a, b) => a.c - b.c);
+    for (let i = 0; i + groupSize <= row.length; i++) {
+      const blk = row.slice(i, i + groupSize);
+      if (!blk.every(ok)) continue;
+      if (!blk.every((s, j) => j === 0 || s.c === blk[j - 1].c + 1)) continue;
+      const depth = (Number(r) - minRow) / rowSpan;
+      if (depth < P.minDepth) continue;
+      const mid = (blk[0].c + blk[blk.length - 1].c) / 2;
+      const off = Math.abs(mid - center) / half;
+      let d;
+      if (depth <= P.idealDepth) { const t = (P.idealDepth - depth) / (P.idealDepth - P.minDepth); d = 1 - 0.8 * t * t; }
+      else d = 1 - P.backPenalty * (depth - P.idealDepth) / (1 - P.idealDepth);
+      const c = 1 - P.edgePenalty * Math.pow(Math.min(1, off), 1.5);
+      const score = (P.depthWeight * d + P.centerWeight * c) / (P.depthWeight + P.centerWeight);
+      const grade = depth >= 0.4 && depth <= 0.65 && off <= 0.5 ? 'Great' : depth >= 0.4 && depth <= 0.85 && off <= 0.8 ? 'Good' : 'Poor';
+      const rowName = blk[0].n.replace(/\d+$/, '');
+      const nums = blk.map((s) => Number((/\d+$/.exec(s.n) || [])[0])).sort((x, y) => x - y);
+      blocks.push({
+        seats: blk.length === 1 ? `Row ${rowName}, seat ${nums[0]}` : `Row ${rowName}, seats ${nums[0]}–${nums[nums.length - 1]}`,
+        ids: blk.map((s) => s.n),
+        pos: [Math.round(depth * 100) / 100, Math.round(((mid - center) / half) * 100) / 100], // how far back, and left(-) or right(+) of center
+        type: blk[0].k,
+        back: `${Math.round(depth * 100)}%`,
+        offCenter: `${Math.round(off * 100)}%`,
+        grade, score: Math.round(score * 100) / 100,
+      });
+    }
+  }
+  blocks.sort((a, b) => b.score - a.score);
+  return {
+    open: seats.filter((s) => s.a).length,
+    total: seats.length,
+    recliners: seats.some((s) => /recliner/i.test(s.k)),
+    seatTypes: [...new Set(seats.map((s) => s.k))].slice(0, 4),
+    best: blocks.slice(0, 3),
+    grade: blocks.length ? blocks[0].grade : 'none together outside the front 30%',
+  };
+}
+
+// ---------- the run ----------
+const PLAN_SCHEMA = {
+  type: 'object', additionalProperties: false,
+  required: ['askUser', 'movie', 'aliases', 'groupSize', 'runtimeMinutes', 'dolby', 'days', 'summary'],
+  properties: {
+    askUser: { type: 'string', description: 'Empty, unless the request cannot be acted on at all (e.g. no movie named). Then one short question.' },
+    movie: { type: 'string', description: 'The official title as AMC would list it, as best you know it, e.g. "Behemoth!" for "behemoth", "Avengers: Doomsday" for "avengers".' },
+    aliases: { type: 'array', items: { type: 'string' }, description: 'Other ways the title might appear or the user might mean it: their own wording, a distinctive part of the title, a subtitle. At least 4 letters each.' },
+    groupSize: { type: 'integer', description: 'How many seats together, including the user.' },
+    runtimeMinutes: { type: 'integer', description: 'Best estimate of the film runtime, 0 if unknown.' },
+    dolby: { type: 'string', enum: ['required', 'preferred', 'neutral'] },
+    summary: { type: 'string', description: 'Two short sentences. First, how you read their timeframe as exact dates, with weekdays, and which of those days the calendar rules out and why. Then what you will check. E.g. "Next week = Mon 12/21 to Sun 12/27. Mon-Tue you\'re away, Wed you land at 3:48 with Dinner? at 7:30, Thu is a party until late. Checking Dolby Fri 12/25 to Sun 12/27."' },
+    days: {
+      type: 'array', description: 'Candidate days, best day for a movie first (not date order), at most 5. Include at least 3 days when the timeframe allows, so the user has real choices.',
+      items: {
+        type: 'object', additionalProperties: false,
+        required: ['date', 'earliestStart', 'idealStart', 'latestStart', 'theaters', 'why'],
+        properties: {
+          date: { type: 'string', description: 'YYYY-MM-DD' },
+          earliestStart: { type: 'string', description: 'Earliest listed start, HH:MM 24h' },
+          idealStart: { type: 'string', description: 'The listed start that would fit the day best, HH:MM 24h. Seat maps are opened closest-to-this first.' },
+          latestStart: { type: 'string', description: 'Latest listed start, HH:MM 24h' },
+          theaters: { type: 'array', items: { type: 'string', enum: THEATERS.map((t) => t.slug) }, description: 'Theaters worth checking that day, most convenient first.' },
+          why: { type: 'string', description: 'Where they are coming from / going, briefly.' },
+        },
+      },
+    },
+  },
+};
+
+const TITLE_SCHEMA = {
+  type: 'object', additionalProperties: false,
+  required: ['title', 'why'],
+  properties: {
+    title: { type: 'string', description: 'Exact text of the matching title from the list, or empty.' },
+    why: { type: 'string', description: 'A few words.' },
+  },
+};
+
+const ANSWER_SCHEMA = {
+  type: 'object', additionalProperties: false,
+  required: ['headline', 'options', 'note', 'checked', 'alternatives'],
+  properties: {
+    headline: { type: 'string', description: 'The outcome in at most 8 words, e.g. "Fri at Kips Bay is your best bet" or "No Behemoth! in Dolby before 12/27".' },
+    options: {
+      type: 'array', description: 'Up to 3, best first. Empty if nothing is good.',
+      items: {
+        type: 'object', additionalProperties: false,
+        required: ['showtimeId', 'seatIds', 'day', 'time', 'theater', 'format', 'seats', 'fit', 'headsUp'],
+        properties: {
+          showtimeId: { type: 'string' },
+          seatIds: { type: 'array', items: { type: 'string' }, description: 'The exact seats you recommend, copied from that showtime\'s "ids", e.g. ["G9","G10"]. Seat Scout pre-selects these when the user taps Reserve.' },
+          day: { type: 'string', description: 'e.g. "Fri 12/18"' },
+          time: { type: 'string', description: 'Listed start, e.g. "7:00pm"' },
+          theater: { type: 'string', description: 'Short name without "AMC", e.g. "Kips Bay"' },
+          format: { type: 'string', description: 'At most 2 words: the format, plus "recliners" only if that matters, e.g. "Dolby". Empty for standard.' },
+          seats: { type: 'string', description: 'Just the row and numbers, e.g. "Row G 9–10". No position words: the screen draws where they are.' },
+          fit: { type: 'string', description: 'How it fits the day, at most 5 words, e.g. "Right after work" or "Before dinner at 7:30". The end time is shown separately: don\'t repeat it.' },
+          headsUp: { type: 'string', description: 'Usually empty. Only a calendar or timing problem, at most 5 words, e.g. "Overlaps Dinner? (tentative)" or "Ends after 11:30". Never about seat position: the grade covers that.' },
+        },
+      },
+    },
+    note: { type: 'string', description: 'Empty unless something matters that the cards and the fields below don\'t show. One sentence, at most 15 words. Never an explanation of the search.' },
+    checked: {
+      type: 'array', items: { type: 'string' },
+      description: 'Only when there are no options (else empty): what was checked, 1-3 bullets of at most 8 words each, e.g. "Dolby at Empire, Lincoln Sq, Kips Bay", "Fri 12/25 – Sun 12/27, after 2pm", "Not listed anywhere yet".',
+    },
+    alternatives: {
+      type: 'array', description: 'Only when there are no options or they are weak (else empty): up to 3 concrete next tries, most promising first.',
+      items: {
+        type: 'object', additionalProperties: false,
+        required: ['label', 'ask'],
+        properties: {
+          label: { type: 'string', description: 'Button text, at most 5 words, e.g. "Try non-Dolby", "Look at next week", "Allow side seats".' },
+          ask: { type: 'string', description: 'The follow-up message sent for the user when tapped, e.g. "Same, but standard format is fine".' },
+        },
+      },
+    },
+  },
+};
+
+async function run() {
+  const key = await getKey();
+  if (!key) return;
+  runCtx = { key };
+
+  // Show the sheet first, then fill it: on some iPhones a page loaded before
+  // the sheet opens stays blank.
+  const closed = screen.present(false);
+  let screenOk = false;
+  try {
+    await withTimeout(screen.loadHTML(SCREEN_HTML), 10000, 'Opening the screen');
+    screenOk = (await screen.evaluateJavaScript('typeof render')) === 'function';
+  } catch (e) { report.screenError = String(e); }
+  report.screenOk = screenOk;
+
+  if (screenOk) {
+    // Everything from here happens through the text box at the bottom.
+    const saved = loadSession();
+    if (saved) {
+      // Back from another app: show where things were, and carry on if the
+      // search hadn't finished.
+      convo.push(...saved.convo);
+      Object.assign(cache, saved.cache);
+      Object.assign(state, saved.state);
+      picks = (saved.picks || []).map((p) => ({ ...p, start: new Date(p.start) }));
+      report.turns = convo.map((t) => t.user);
+      report.restored = true;
+      await draw();
+      if (!convo[convo.length - 1].answer) search();
+    } else {
+      showWelcome();
+      await draw();
+    }
+    await closed;
+    return;
+  }
+
+  // The screen couldn't draw: fall back to plain pop-ups, one question at a time.
+  const ask = new Alert();
+  ask.title = 'Seat Scout';
+  ask.message = 'What do you want to see? Add who and when if it matters.';
+  ask.addTextField('Wicked · with 2 friends · this weekend');
+  ask.addAction('Find seats');
+  ask.addCancelAction('Cancel');
+  if ((await ask.presentAlert()) === -1) return;
+  const text = ask.textFieldValue(0).trim();
+  if (!text) return;
+  await startTurn(text);
+  await fallbackAnswer();
+  await closed;
+}
+
+// The conversation: each turn is what you typed and the answer it got.
+// Earlier turns go to Claude with each new message, so "what about Saturday?"
+// keeps the movie, the group and everything else from before.
+const convo = [];
+function showWelcome() {
+  Object.assign(state, {
+    headline: 'What do you want to see?',
+    note: 'Add who and when if it matters, e.g. “Wicked with 2 friends this weekend”. Rough titles are fine.',
+    placeholder: 'Movie, who, when…', debug: false, options: [], checked: [], alternatives: [],
+    past: [], you: '', log: [], sub: '', done: false, reload: false, startOver: false,
+  });
+}
+// A new topic: forget the conversation, keep listings and seat maps read
+// recently (they still save time).
+async function startOver() {
+  attempt++; // stop anything still running
+  convo.length = 0;
+  picks = [];
+  Object.assign(cache, { plan: null, answer: null, title: null });
+  forgetSession();
+  showWelcome();
+  await draw();
+}
+async function startTurn(text) {
+  if (convo.length) convo[convo.length - 1].final = true;
+  convo.push({ user: text });
+  report.turns = convo.map((t) => t.user);
+  cache.plan = null;
+  cache.answer = null;
+  cache.title = null;
+  state.past = convo.slice(0, -1).map((t) => ({ user: t.user, answer: t.answer ? t.answer.headline : '' }));
+  state.you = text;
+  state.sub = 'Works while Scriptable is open. If you leave, reopen Seat Scout to carry on.';
+  state.startOver = true;
+  return search();
+}
+function conversationSoFar() {
+  const earlier = convo.slice(0, -1).map((t) => `User: ${t.user}\nYou answered: ${t.answer ? JSON.stringify(t.answer) : '(no answer)'}`);
+  const latest = convo[convo.length - 1].user;
+  return `${earlier.length ? `Earlier in this conversation:\n${earlier.join('\n\n')}\n\nLatest message (a follow-up: keep everything from before that it doesn't change): ` : 'Request: '}"${latest}"`;
+}
+
+// Reload: work already done survives it. Claude's plan, each theater's
+// listings and each seat map are kept, so a reload after the signal drops picks
+// up where it stopped instead of starting (and paying for Claude) again.
+// Tapping Reload mid-run abandons the current attempt and starts a fresh one.
+const cache = { plan: null, answer: null, title: null, showtimes: {}, seats: {} };
+let runCtx = null;
+let attempt = 0;
+const SUPERSEDED = 'superseded by reload';
+
+// Work still running when Reload is tapped is kept, not thrown away: a page
+// that's loading is waited for instead of being loaded a second time, and a
+// Claude call that's slow races a fresh one, taking whichever answers first.
+const inflight = {};
+function track(k, p) {
+  inflight[k] = p;
+  const clear = () => { if (inflight[k] === p) delete inflight[k]; };
+  p.then(clear, clear);
+  return p;
+}
+function shared(k, make) { return inflight[k] || track(k, make()); }
+function firstOk(ps) {
+  return new Promise((res, rej) => {
+    let left = ps.length;
+    ps.forEach((p) => p.then(res, (e) => { if (--left === 0) rej(e); }));
+  });
+}
+function raced(k, make) { const fresh = make(); return track(k, inflight[k] ? firstOk([inflight[k], fresh]) : fresh); }
+
+function retryable(e) { return !/bot check|declined|authentication|invalid x-api-key/i.test(String(e)); }
+async function twice(fn) {
+  try { return await fn(); } catch (e) {
+    if (!retryable(e)) throw e;
+    await new Promise((r) => Timer.schedule(3000, false, r));
+    return fn();
+  }
+}
+
+async function search() {
+  if (!runCtx || !convo.length) return;
+  const mine = ++attempt;
+  const live = () => { if (mine !== attempt) throw new Error(SUPERSEDED); };
+  const step = async (line) => { live(); await say(line); };
+  const { key } = runCtx;
+  const turn = convo[convo.length - 1];
+  const asked = conversationSoFar();
+  Object.assign(state, { headline: '', note: '', options: [], checked: [], alternatives: [], log: [], done: false, reload: true, debug: true });
+  picks = [];
+  await draw();
+
+  try {
+    if (mine > 1) await step('Reloading: keeping what was already done…');
+    await step('Reading your calendar…');
+    const now = new Date();
+    const calendar = await readCalendar();
+    const preferences = await loadPreferences();
+    if (/\(your neighborhood/i.test(preferences)) await say('Tip: fill in Home and Work in Files › iCloud Drive › Scriptable › “Seat Scout preferences.md” for better picks.');
+    live();
+    const system = `You plan movie outings for one person in New York, using their preferences and calendar. Today is ${stamp(now)}.\n\n${preferences}\n\n${JUDGING}`;
+    const seenFormats = knownFormats();
+    const theaterList = THEATERS.map((t) => {
+      const k = seenFormats[t.slug];
+      return `${t.slug} = ${t.name}${k && k.pages >= 2 ? ` (formats seen on ${k.pages} listing pages: ${k.formats.join(', ') || 'standard only'})` : ''}`;
+    }).join('\n');
+
+    if (!cache.plan) {
+      await step('Working out when you could go… (up to a minute)');
+      cache.plan = await raced(`plan${convo.length}`, () => twice(() => askClaude(key, system,
+        `${asked}\n\nTheaters:\n${theaterList}\n\nCalendar, next ${LOOKAHEAD_DAYS} days:\n${calendar || '(no events)'}\n\nPlan which days and start-time windows to check on AMC. The user often abbreviates or misstates titles: give the official title as AMC would list it, plus aliases. If the user named one specific day, plan just that day. Otherwise think about which days are genuinely good for a movie, not just open: a free evening with room on both sides beats one squeezed between plans, before an early morning, or after a late night or travel. Order the days best first. With no date named, look from today through the next couple of weeks. Skip days the calendar rules out. If a format is required, only list theaters that have shown it (when known). In "why", say briefly what makes the day good or tight.`,
+        PLAN_SCHEMA, 'medium')));
+    }
+    const plan = cache.plan;
+    report.plan = plan;
+    live();
+    if (plan.askUser) {
+      turn.answer = { headline: plan.askUser };
+      Object.assign(state, { headline: plan.askUser, done: true, reload: false, debug: false });
+      await draw();
+      return;
+    }
+    await step(plan.summary);
+
+    const scanned = [];
+    const listings = [];
+    const unopened = [];
+    const checkedDays = [];
+    let stopReason = '';
+    let mapsOpened = 0;
+    const isDolby = (s) => (s.formats || []).includes('Dolby Cinema');
+    const isGood = (x) => x.seats.grade === 'Great' || x.seats.grade === 'Good';
+    const short = (t) => t.name.replace('AMC ', '');
+
+    async function listingsFor(day, theater) {
+      const ck = `${theater.slug}|${day.date}`;
+      if (cache.showtimes[ck]) return cache.showtimes[ck];
+      try {
+        cache.showtimes[ck] = await shared(`L${ck}`, () => twice(() => withPage((wv) => getShowtimes(wv, theater, day.date))));
+        return cache.showtimes[ck];
+      } catch (e) {
+        if (!retryable(e)) throw e;
+        // One slow theater doesn't sink the search: skip it and say so.
+        return { failed: String(e.message || e), showtimes: [], runtimes: {}, headings: [] };
+      }
+    }
+    async function seatsFor(s) {
+      // Seats sell: a seat map read in the last 20 minutes is reused, older ones are read again.
+      const kept = cache.seats[s.id];
+      if (kept && Date.now() - (kept.at || 0) < 20 * 60000) return kept;
+      try {
+        const r = await shared(`S${s.id}`, () => twice(() => withPage(async (wv) => {
+          const got = await getSeats(wv, s.id);
+          if (got.error) throw new Error(got.error); // a half-loaded page: try once more
+          return got;
+        })));
+        cache.seats[s.id] = { ...r, at: Date.now() };
+        return r;
+      } catch (e) {
+        if (String(e).includes(SUPERSEDED)) throw e;
+        return { error: String(e.message || e) };
+      }
+    }
+
+    // Title matching ignores case, accents and punctuation ("behemoth" finds
+    // "Behemoth!"), against the official title, its aliases, or the title the
+    // user turned out to mean.
+    const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+    const names = () => {
+      const all = (cache.title ? [cache.title] : [plan.movie, ...(plan.aliases || [])]).map(norm).filter(Boolean);
+      const long = all.filter((n) => n.length >= 4);
+      return long.length ? long : all;
+    };
+    const isMovie = (s) => {
+      const t = ` ${norm(s.movie)} ${norm(s.slug)} `;
+      return names().some((n) => t.includes(` ${n} `)); // whole words only
+    };
+    let titleTries = 0;
+
+    for (const [di, day] of plan.days.entries()) {
+      const label = `${wk(dateAt(day.date, '12:00'))} ${day.date.slice(5).replace('-', '/')}`;
+      const theaters = day.theaters.map((slug) => THEATERS.find((t) => t.slug === slug)).filter(Boolean);
+      const ideal = mins(day.idealStart || day.earliestStart);
+
+      // 1. All of the day's theater listings at once.
+      await step(`${label}: listings at ${theaters.map(short).join(', ')}…`);
+      const results = await Promise.all(theaters.map((t) => listingsFor(day, t)));
+      live();
+      // Start loading the next day's listings while this day's seat maps are read.
+      const nextDay = plan.days[di + 1];
+      if (nextDay) nextDay.theaters.map((slug) => THEATERS.find((t) => t.slug === slug)).filter(Boolean)
+        .forEach((t) => listingsFor(nextDay, t).catch(() => {}));
+      if (results.length && results.every((g) => g.failed)) {
+        throw new Error(`Couldn't load AMC's listings for ${label} (${results[0].failed}).`);
+      }
+
+      // Settle the title once, on the first day with listings: the most likely
+      // match among what AMC actually shows. One clear word match is taken as
+      // is; no match, or several different titles matching, goes to Claude,
+      // which handles shortenings, typos and missing subtitles or numbers.
+      const matched = [...new Set(results.flatMap((g) => g.showtimes.filter(isMovie).map((s) => s.movie)))];
+      if (!cache.title && matched.length === 1) cache.title = matched[0];
+      if (!cache.title && titleTries < 2) {
+        const titles = [...new Set(results.flatMap((g) => g.showtimes.map((s) => s.movie)))];
+        if (titles.length) {
+          titleTries++;
+          await step(matched.length
+            ? `“${plan.movie}” could be ${matched.map((t) => `“${t}”`).join(' or ')}: picking the likeliest…`
+            : `No “${plan.movie}” by that name on AMC for ${label}: finding the likeliest match…`);
+          const pick = await raced(`title${convo.length}`, () => twice(() => askClaude(key, system,
+            `${asked}\n\nThe user means the movie "${plan.movie}" (also: ${(plan.aliases || []).join(', ') || 'none'}). They often shorten, misspell or misremember titles, or leave out a subtitle or number.${matched.length ? ` These titles matched their words: ${matched.join('; ')}.` : ''} These are all the titles AMC lists at the checked theaters on ${day.date}:\n${titles.map((t) => `- ${t}`).join('\n')}\n\nWhich one did they most likely mean? Give its exact text from the list. Return an empty string only if none of them could reasonably be the movie they mean.`,
+            TITLE_SCHEMA, 'low')));
+          live();
+          if (pick.title && titles.includes(pick.title)) {
+            cache.title = pick.title;
+            await step(`Matched “${plan.movie}” to AMC’s “${pick.title}”.`);
+          } else {
+            await step(`“${plan.movie}” isn’t on AMC’s listings for ${label}.`);
+          }
+        }
+      }
+
+      const candidates = [];
+      results.forEach((got, ti) => {
+        const theater = theaters[ti];
+        if (got.failed) {
+          listings.push({ day: day.date, theater: theater.slug, notChecked: `page didn't load: ${got.failed}` });
+          report.steps.push({ day: day.date, theater: theater.slug, failed: got.failed });
+          state.log.push(`${label} · ${short(theater)}: didn't load, skipped`);
+          return;
+        }
+        const shows = got.showtimes.filter(isMovie);
+        const inWindow = shows.filter((s) => mins(s.start) >= mins(day.earliestStart) && mins(s.start) <= mins(day.latestStart));
+        const fits = plan.dolby === 'required' ? inWindow.filter(isDolby) : inWindow;
+        const listing = {
+          day: day.date, theater: theater.slug, movie: shows.length ? shows[0].movie : undefined,
+          found: shows.length, inWindow: inWindow.length, fit: fits.length,
+          listed: shows.map((s) => `${s.start} ${s.formats.join('/') || 'standard'}${s.section ? ` [${s.section}]` : ''}`),
+          moviesOnPage: shows.length ? undefined : got.headings, error: got.error,
+        };
+        listings.push(listing);
+        report.steps.push(listing);
+        const dolbyNote = plan.dolby === 'required' ? `, ${fits.length} Dolby` : '';
+        state.log.push(`${label} · ${short(theater)}: ${shows.length ? `${inWindow.length} of ${shows.length} showtimes fit${dolbyNote}` : 'not showing it'}`);
+        // Calendar fit: closest to the day's ideal start, at the more convenient
+        // theater (each step down the theater list counts like 45 minutes).
+        for (const s of fits) {
+          candidates.push({ ...s, day: day.date, theater, runtimeText: (got.runtimes || {})[s.slug] || '', rank: ti * 45 + Math.abs(mins(s.start) - ideal) + (plan.dolby === 'preferred' && !isDolby(s) ? 90 : 0) });
+        }
+      });
+      await draw();
+      checkedDays.push(day.date);
+      candidates.sort((a, b) => a.rank - b.rank);
+
+      // 2. Seat maps for the best-fitting showtimes first, a few at a time.
+      //    Go further down the list only while none of them has great seats.
+      let opened = 0, greatToday = false, goodToday = 0;
+      const dayCap = Math.min(candidates.length, MAX_SEATMAPS_PER_DAY);
+      while (opened < dayCap && !greatToday && mapsOpened < MAX_SEATMAPS) {
+        const batch = candidates.slice(opened, Math.min(opened + POOL_SIZE, dayCap, opened + MAX_SEATMAPS - mapsOpened));
+        opened += batch.length;
+        mapsOpened += batch.length;
+        await step(`Seat maps: ${batch.map((s) => `${prettyTime(s.start)} ${short(s.theater)}`).join(' · ')}…`);
+        const reads = await Promise.all(batch.map(seatsFor));
+        live();
+        batch.forEach((s, i) => {
+          const seatsRead = reads[i];
+          const a = seatsRead.error ? null : analyze(seatsRead.seats, plan.groupSize || 1);
+          report.steps.push({ seatmap: s.id, seats: seatsRead.seats ? seatsRead.seats.length : 0, grade: a ? a.grade : undefined, error: seatsRead.error });
+          // End time is computed, not guessed: AMC's listed runtime (or the
+          // plan's estimate) plus ~25 minutes of trailers after the listed start.
+          const pageRt = parseRuntime(s.runtimeText);
+          const rt = pageRt || plan.runtimeMinutes || 120;
+          const item = {
+            showtimeId: s.id, day: `${label} (${s.day})`, listedStart: prettyTime(s.start), theater: s.theater.name,
+            movie: s.movie, formats: s.formats, runtimeMinutes: rt, runtimeFrom: pageRt ? 'AMC' : 'estimate',
+            endsAt: endOf(s.start, rt), _end: { text: endOf(s.start, rt), estimated: !pageRt },
+            seats: a || { error: seatsRead.error || 'could not read seats' },
+            _pick: { movie: s.movie, theater: s.theater.name, start: dateAt(s.day, s.start), runtime: rt, url: `${BASE}/showtimes/${s.id}/seats` },
+          };
+          scanned.push(item);
+          if (isGood(item)) goodToday++;
+          if (a && a.grade === 'Great') greatToday = true;
+        });
+      }
+      for (const s of candidates.slice(opened)) unopened.push(`${label} ${prettyTime(s.start)} ${s.theater.name}`);
+
+      if (new Set(scanned.filter(isGood).map((x) => x.day)).size >= 3) { stopReason = 'stopped early: already had good options on 3 different days'; break; }
+      if (mapsOpened >= MAX_SEATMAPS) { stopReason = 'stopped: seat-map limit reached'; break; }
+    }
+    const notChecked = plan.days.map((d) => d.date).filter((d) => !checkedDays.includes(d));
+
+    await step(`Read ${mapsOpened} seat map${mapsOpened === 1 ? '' : 's'}. Choosing…`);
+    if (!cache.answer) {
+      const forClaude = scanned.map(({ _pick, _end, ...rest }) => rest);
+      cache.answer = await raced(`answer${convo.length}`, () => twice(() => askClaude(key, system,
+        `${asked}\n\nYour plan: ${JSON.stringify({ ...plan, askUser: undefined })}${cache.title ? `\n\nOn AMC the movie is listed as "${cache.title}": use that title.` : ''}\n\nCalendar around the checked days:\n${calendarNear(calendar, checkedDays) || '(no events)'}\n\nWhat AMC showed (only showtimes inside the planned windows had their seat maps read; "best" lists the best blocks of ${plan.groupSize} seats together outside the front 30%):\n${JSON.stringify(forClaude)}\n\nEvery showtime listed at each theater and day that was checked (time, format from AMC's labels, [section label]):\n${JSON.stringify(listings)}\n\nDays in the plan that were NOT checked: ${notChecked.length ? `${notChecked.join(', ')} (${stopReason})` : 'none'}.${plan.dolby === 'required' ? ' Only Dolby showtimes had their seat maps read.' : ''}\n\nShowtimes that fit but whose seat maps were NOT opened, because better calendar fits that day already had great seats: ${unopened.length ? unopened.join('; ') : 'none'}. You may mention one as a fallback, but say its seats weren't checked.\n\nGive the answer. Use only showtimeIds from the list above. "endsAt" is when they walk out (listed start + ~25 min of trailers + the runtime): use it for calendar fit and the 11:30pm rule. The user reads this at a glance on a phone: keep every field as short as its description says, and don't repeat in the note what the cards already show.`,
+        ANSWER_SCHEMA, 'medium')));
+    }
+    live();
+    const answer = cache.answer;
+    report.answer = answer;
+    report.steps.push({ at: `${Math.round((Date.now() - t0) / 1000)}s`, status: 'answer ready' });
+
+    const cards = [];
+    for (const o of answer.options.slice(0, 3)) {
+      const s = scanned.find((x) => x.showtimeId === o.showtimeId);
+      if (!s) continue;
+      // Seats to pre-select: Claude's pick if it's one of the blocks actually
+      // read from the map, otherwise the best block.
+      const blocks = (s.seats && s.seats.best) || [];
+      const same = (b) => b.ids.join() === (o.seatIds || []).join();
+      const block = blocks.find(same) || blocks[0];
+      cards.push({
+        pick: { ...s._pick, seats: block ? block.ids : [] },
+        option: { ...o, showtimeId: undefined, seatIds: undefined, added: false,
+          out: `${s._end.estimated ? '~' : ''}${s._end.text}`,
+          view: block ? { grade: block.grade, pos: block.pos, n: block.ids.length } : null },
+      });
+    }
+    // Claude's order weighs the day and the seats together; Poor seats never
+    // rank above Great or Good ones.
+    const rank = (c) => ({ Great: 0, Good: 0, Poor: 1 })[c.option.view ? c.option.view.grade : 'Poor'];
+    cards.sort((a, b) => rank(a) - rank(b));
+    for (const c of cards) { picks.push(c.pick); state.options.push(c.option); }
+    turn.answer = { headline: answer.headline, note: answer.note, options: state.options.map(optText) };
+    Object.assign(state, { headline: answer.headline, note: answer.note, checked: answer.checked || [], alternatives: answer.alternatives || [], log: [], sub: '', done: true, reload: false, debug: true });
+    await draw();
+  } catch (e) {
+    if (String(e).includes(SUPERSEDED)) return; // a newer attempt owns the screen
+    report.error = String(e);
+    const lost = retryable(e);
+    Object.assign(state, {
+      headline: lost ? 'Lost the connection' : 'Something went wrong',
+      note: `${e.message || e}${lost ? ' Tap Reload when you have signal: finished steps are kept, so it picks up where it stopped.' : ''}`,
+      debug: true, done: true, reload: true,
+    });
+    await draw();
+    Pasteboard.copy(JSON.stringify(report, null, 2));
+  }
+}
+
+// If the results screen can't draw, show the answer in plain alerts instead.
+async function fallbackAnswer() {
+  const a = new Alert();
+  a.title = state.headline || 'Seat Scout';
+  const lines = state.options.map((o, i) => `${i + 1}. ${optText(o)}`);
+  if (state.note) lines.push(state.note);
+  if (report.error) lines.push('The debug report is copied: paste it to Claude.');
+  a.message = lines.join('\n\n');
+  state.options.forEach((o, i) => a.addAction(`Add #${i + 1} to calendar`));
+  a.addCancelAction('Done');
+  const choice = await a.presentAlert();
+  if (choice >= 0) await addToCalendar(choice);
+}
+
+await run();
+Script.complete();
