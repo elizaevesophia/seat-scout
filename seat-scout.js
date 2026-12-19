@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.19';
+const VERSION = '1.20';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -281,7 +281,7 @@ function render(s){
   if(s.checked&&s.checked.length){var ul=el('ul','chk');s.checked.forEach(function(x){ul.appendChild(el('li',null,x));});m.appendChild(el('div','f','Checked:'));m.appendChild(ul);}
   if(s.note)m.appendChild(el('div','note',s.note));
   if(s.alternatives&&s.alternatives.length){
-    m.appendChild(el('div','f',s.options&&s.options.length?'Or try:':'Try instead:'));
+    m.appendChild(el('div','f',s.altLabel||(s.options&&s.options.length?'Or try:':'Try instead:')));
     var al=el('div','alts');
     s.alternatives.forEach(function(a){al.appendChild(btn('',a.label,'seatscout://ask/'+encodeURIComponent(a.ask)));});
     m.appendChild(al);
@@ -354,7 +354,7 @@ screen.shouldAllowRequest = (req) => {
   if (action === 'ask') {
     let text = '';
     try { text = decodeURIComponent(idx || '').trim(); } catch (e) { text = ''; }
-    if (text) (setup ? setupAnswer(text) : startTurn(text));
+    if (text) (setup ? setupAnswer(text) : text === PERSONAL ? startPersonal() : startTurn(text));
     return false;
   }
   const pick = picks[Number(idx)];
@@ -856,9 +856,31 @@ const SETUP_QUESTIONS = [
   { key: 'people', q: 'Who do you usually go with?', hint: 'And anything that matters, e.g. “Sam, lives near Lincoln Square”. Or “skip”.' },
   { key: 'extra', q: 'Anything else about how you like to go?', hint: 'e.g. “love recliners”, “always Dolby”, “no AMC A-List, so cheaper is better”, “not after 10pm”. Or “skip”.' },
 ];
-let setup = null; // { i, answers } while the questions are on screen
+let setup = null; // { i, answers } while the questions are on screen; i = -1 is the first choice
+const QUICK = '⚡ Just search';
+const PERSONAL = '⚙︎ Personalize';
+// Quick start or personalized, kept on this phone. No file (phones set up
+// before 1.20) means personalized, with the calendar.
+const SETTINGS_FILE = (() => { const fm = FileManager.local(); return fm.joinPath(fm.documentsDirectory(), 'seat-scout-settings.json'); })();
+function loadSettings() {
+  try { const fm = FileManager.local(); if (fm.fileExists(SETTINGS_FILE)) return JSON.parse(fm.readString(SETTINGS_FILE)); } catch (e) { /* fall through */ }
+  return null;
+}
+function saveSettings(s) { try { FileManager.local().writeString(SETTINGS_FILE, JSON.stringify(s)); } catch (e) { report.settingsError = String(e); } }
+const useCalendar = () => (loadSettings() || {}).calendar !== false;
+async function startQuick() {
+  setup = null;
+  saveSettings({ calendar: false, quick: true });
+  showWelcome();
+  await draw();
+}
+async function startPersonal() {
+  setup = { i: 0, answers: {} };
+  await setupQuestion();
+}
 
 async function needsSetup() {
+  if (loadSettings()) return false;
   try {
     const fm = FileManager.iCloud();
     const path = fm.joinPath(fm.documentsDirectory(), 'Seat Scout preferences.md');
@@ -868,16 +890,27 @@ async function needsSetup() {
   } catch (e) { return false; } // iCloud off: skip setup, use the built-in copy
 }
 async function setupQuestion() {
-  setup = setup || { i: 0, answers: {} };
+  setup = setup || { i: -1, answers: {} };
+  if (setup.i < 0) {
+    Object.assign(state, {
+      sub: 'Welcome to Seat Scout', headline: 'Set it up, or just search?',
+      note: `Just search: checks all ${THEATERS.length} Manhattan AMCs and doesn’t read your calendar. Personalize: 5 quick questions plus calendar access, so picks fit your schedule and where you’ll be. You can switch later.`,
+      placeholder: 'Or type “skip”…', options: [], checked: [], alternatives: [{ label: QUICK, ask: QUICK }, { label: PERSONAL, ask: PERSONAL }], altLabel: ' ', log: [],
+      past: [], you: '', done: false, reload: false, debug: false, startOver: false,
+    });
+    return draw();
+  }
   const s = SETUP_QUESTIONS[setup.i];
   Object.assign(state, {
     sub: `Setup ${setup.i + 1} of ${SETUP_QUESTIONS.length}`, headline: s.q, note: s.hint,
-    placeholder: 'Type your answer…', options: [], checked: [], alternatives: [], log: [],
+    placeholder: 'Type your answer…', options: [], checked: [], alternatives: [{ label: 'Skip setup, just search', ask: QUICK }], altLabel: ' ', log: [],
     past: [], you: '', done: false, reload: false, debug: false, startOver: false,
   });
   await draw();
 }
 async function setupAnswer(text) {
+  if (text === QUICK || (setup.i < 0 && /^(skip|just search|quick|no)\b/i.test(text))) return startQuick();
+  if (setup.i < 0) return startPersonal();
   const s = SETUP_QUESTIONS[setup.i];
   setup.answers[s.key] = /^(skip|none|no|n\/a|-)\.?$/i.test(text.trim()) ? '' : text.trim();
   setup.i++;
@@ -894,6 +927,7 @@ async function setupAnswer(text) {
     const fm = FileManager.iCloud();
     fm.writeString(fm.joinPath(fm.documentsDirectory(), 'Seat Scout preferences.md'), prefs);
   } catch (e) { report.setupError = String(e); }
+  saveSettings({ calendar: true });
   showWelcome();
   state.note = 'All set. Your answers are saved in Files › iCloud Drive › Scriptable › “Seat Scout preferences.md”: edit it anytime. Now: what do you want to see?';
   await draw();
@@ -910,6 +944,10 @@ function showWelcome() {
     placeholder: 'Movie, who, when…', debug: false, options: [], checked: [], alternatives: [],
     past: [], you: '', log: [], sub: '', done: false, reload: false, startOver: false,
   });
+  if (!useCalendar()) {
+    state.note = 'Checking all Manhattan AMCs, not using your calendar. Add who and when if it matters, e.g. “Wicked with 2 friends Saturday night”.';
+    Object.assign(state, { alternatives: [{ label: PERSONAL, ask: PERSONAL }], altLabel: 'Want picks that fit your schedule?' });
+  } else state.altLabel = '';
 }
 // A new topic: forget the conversation, keep listings and seat maps read
 // recently (they still save time).
@@ -986,19 +1024,21 @@ async function search() {
   const { key } = runCtx;
   const turn = convo[convo.length - 1];
   const asked = conversationSoFar();
-  Object.assign(state, { headline: '', note: '', options: [], checked: [], alternatives: [], log: [], done: false, reload: true, debug: true });
+  Object.assign(state, { headline: '', note: '', options: [], checked: [], alternatives: [], altLabel: '', log: [], done: false, reload: true, debug: true });
   picks = [];
   await draw();
 
   try {
     if (mine > 1) await step('Reloading: keeping what was already done…');
-    await step('Reading your calendar…');
+    const calendarOn = useCalendar();
+    if (calendarOn) await step('Reading your calendar…');
     const now = new Date();
-    const calendar = await readCalendar();
+    const calendar = calendarOn ? await readCalendar() : '';
     const preferences = await loadPreferences();
-    if (/\(your neighborhood/i.test(preferences)) await say('Tip: fill in Home and Work in Files › iCloud Drive › Scriptable › “Seat Scout preferences.md” for better picks.');
+    if (calendarOn && /\(your neighborhood/i.test(preferences)) await say('Tip: fill in Home and Work in Files › iCloud Drive › Scriptable › “Seat Scout preferences.md” for better picks.');
     live();
-    const system = `You plan movie outings for one person in New York, using their preferences and calendar. Today is ${stamp(now)}.\n\n${preferences}\n\n${JUDGING}`;
+    const quickNote = calendarOn ? '' : '\n\n## Quick start (overrides the above where they disagree)\n- The calendar is NOT connected: you know nothing about the user\'s schedule. Assume they are free; skip every rule that depends on calendar events, and never mention the calendar, conflicts or "free evenings".\n- Home and work are unknown: treat all theaters as equally convenient and pick on seats, format and time.\n- With no day named, prefer evenings (6-9pm starts) and weekend afternoons, soonest first; give options on different days.';
+    const system = `You plan movie outings for one person in New York, using their preferences${calendarOn ? ' and calendar' : ''}. Today is ${stamp(now)}.\n\n${preferences}${quickNote}\n\n${JUDGING}`;
     const seenFormats = knownFormats();
     const theaterList = THEATERS.map((t) => {
       const k = seenFormats[t.slug];
@@ -1008,7 +1048,7 @@ async function search() {
     if (!cache.plan) {
       await step('Working out when you could go… (up to a minute)');
       cache.plan = await raced(`plan${convo.length}`, () => twice(() => askClaude(key, system,
-        `${asked}\n\nTheaters:\n${theaterList}\n\nCalendar, next ${LOOKAHEAD_DAYS} days:\n${calendar || '(no events)'}\n\nPlan which days and start-time windows to check on AMC. The user often abbreviates or misstates titles: give the official title as AMC would list it, plus aliases. If the user named one specific day, plan just that day. Otherwise think about which days are genuinely good for a movie, not just open: a free evening with room on both sides beats one squeezed between plans, before an early morning, or after a late night or travel. Order the days best first. With no date named, look from today through the next couple of weeks. Skip days the calendar rules out. If a format is required, only list theaters that have shown it (when known). In "why", say briefly what makes the day good or tight.`,
+        `${asked}\n\nTheaters:\n${theaterList}\n\nCalendar, next ${LOOKAHEAD_DAYS} days:\n${calendarOn ? calendar || '(no events)' : '(not connected)'}\n\nPlan which days and start-time windows to check on AMC. The user often abbreviates or misstates titles: give the official title as AMC would list it, plus aliases. If the user named one specific day, plan just that day. Otherwise think about which days are genuinely good for a movie, not just open: a free evening with room on both sides beats one squeezed between plans, before an early morning, or after a late night or travel. Order the days best first. With no date named, look from today through the next couple of weeks. Skip days the calendar rules out. If a format is required, only list theaters that have shown it (when known). In "why", say briefly what makes the day good or tight.`,
         PLAN_SCHEMA, 'medium')));
     }
     const plan = cache.plan;
@@ -1194,7 +1234,7 @@ async function search() {
     if (!cache.answer) {
       const forClaude = scanned.map(({ _pick, _end, ...rest }) => rest);
       cache.answer = await raced(`answer${convo.length}`, () => twice(() => askClaude(key, system,
-        `${asked}\n\nYour plan: ${JSON.stringify({ ...plan, askUser: undefined })}${cache.title ? `\n\nOn AMC the movie is listed as "${cache.title}": use that title.` : ''}\n\nCalendar around the checked days:\n${calendarNear(calendar, checkedDays) || '(no events)'}\n\nWhat AMC showed (only showtimes inside the planned windows had their seat maps read; "best" lists the best blocks of ${plan.groupSize} seats together outside the front 30%):\n${JSON.stringify(forClaude)}\n\nEvery showtime listed at each theater and day that was checked (time, format from AMC's labels, [section label]):\n${JSON.stringify(listings)}\n\nDays in the plan that were NOT checked: ${notChecked.length ? `${notChecked.join(', ')} (${stopReason})` : 'none'}.${plan.dolby === 'required' ? ' Only Dolby showtimes had their seat maps read.' : ''}\n\nShowtimes that fit but whose seat maps were NOT opened, because better calendar fits that day already had great seats: ${unopened.length ? unopened.join('; ') : 'none'}. You may mention one as a fallback, but say its seats weren't checked.\n\nGive the answer. Use only showtimeIds from the list above. "endsAt" is when they walk out (listed start + ~25 min of trailers + the runtime): use it for calendar fit and the 11:30pm rule. The user reads this at a glance on a phone: keep every field as short as its description says, and don't repeat in the note what the cards already show.`,
+        `${asked}\n\nYour plan: ${JSON.stringify({ ...plan, askUser: undefined })}${cache.title ? `\n\nOn AMC the movie is listed as "${cache.title}": use that title.` : ''}\n\nCalendar around the checked days:\n${calendarOn ? calendarNear(calendar, checkedDays) || '(no events)' : '(not connected)'}\n\nWhat AMC showed (only showtimes inside the planned windows had their seat maps read; "best" lists the best blocks of ${plan.groupSize} seats together outside the front 30%):\n${JSON.stringify(forClaude)}\n\nEvery showtime listed at each theater and day that was checked (time, format from AMC's labels, [section label]):\n${JSON.stringify(listings)}\n\nDays in the plan that were NOT checked: ${notChecked.length ? `${notChecked.join(', ')} (${stopReason})` : 'none'}.${plan.dolby === 'required' ? ' Only Dolby showtimes had their seat maps read.' : ''}\n\nShowtimes that fit but whose seat maps were NOT opened, because better calendar fits that day already had great seats: ${unopened.length ? unopened.join('; ') : 'none'}. You may mention one as a fallback, but say its seats weren't checked.\n\nGive the answer. Use only showtimeIds from the list above. "endsAt" is when they walk out (listed start + ~25 min of trailers + the runtime): use it for calendar fit and the 11:30pm rule. The user reads this at a glance on a phone: keep every field as short as its description says, and don't repeat in the note what the cards already show.`,
         ANSWER_SCHEMA, 'medium')));
     }
     live();
@@ -1224,7 +1264,7 @@ async function search() {
     cards.sort((a, b) => rank(a) - rank(b));
     for (const c of cards) { picks.push(c.pick); state.options.push(c.option); }
     turn.answer = { headline: answer.headline, note: answer.note, options: state.options.map(optText) };
-    Object.assign(state, { headline: answer.headline, note: answer.note, checked: answer.checked || [], alternatives: answer.alternatives || [], log: [], sub: '', done: true, reload: false, debug: true });
+    Object.assign(state, { headline: answer.headline, note: answer.note, altLabel: '', checked: answer.checked || [], alternatives: answer.alternatives || [], log: [], sub: '', done: true, reload: false, debug: true });
     await draw();
   } catch (e) {
     if (String(e).includes(SUPERSEDED)) return; // a newer attempt owns the screen
