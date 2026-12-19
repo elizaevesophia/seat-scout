@@ -3,8 +3,12 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.18';
+const VERSION = '1.19';
 const MODEL = 'claude-opus-5-5';
+// Friends without their own Anthropic key enter an invite code instead; their
+// requests then go through this server, which adds the key and keeps a monthly cap.
+const PROXY_URL = 'https://seat-scout.elizaeve-leas.workers.dev';
+const isInviteCode = (k) => !/^sk-ant-/.test(String(k || ''));
 // Fast mode: Claude answers about 2.5x faster for twice the price per token
 // (roughly 40c a search instead of 20c). Set to false to go back to normal speed.
 const FAST = true;
@@ -350,7 +354,7 @@ screen.shouldAllowRequest = (req) => {
   if (action === 'ask') {
     let text = '';
     try { text = decodeURIComponent(idx || '').trim(); } catch (e) { text = ''; }
-    if (text) startTurn(text);
+    if (text) (setup ? setupAnswer(text) : startTurn(text));
     return false;
   }
   const pick = picks[Number(idx)];
@@ -428,8 +432,8 @@ async function getKey() {
   if (Keychain.contains(KEY_NAME)) return Keychain.get(KEY_NAME);
   const a = new Alert();
   a.title = 'One-time setup';
-  a.message = 'Paste your Anthropic API key (platform.claude.com, API keys). It stays in this phone’s keychain.';
-  a.addSecureTextField('sk-ant-…');
+  a.message = 'Paste your invite code, or your own Anthropic API key (platform.claude.com, API keys). It stays in this phone’s keychain.';
+  a.addSecureTextField('Invite code or sk-ant-…');
   a.addAction('Save');
   a.addCancelAction('Cancel');
   if ((await a.presentAlert()) === -1) return null;
@@ -450,11 +454,12 @@ async function askClaude(key, system, user, schema, effort) {
   }
 }
 async function askClaudeOnce(key, system, user, schema, effort, fast) {
-  const req = new Request('https://api.anthropic.com/v1/messages');
+  const viaInvite = isInviteCode(key);
+  const req = new Request(viaInvite ? PROXY_URL : 'https://api.anthropic.com/v1/messages');
   req.method = 'POST';
   req.timeoutInterval = 300;
   req.headers = {
-    'x-api-key': key,
+    ...(viaInvite ? { 'x-seat-scout-code': key } : { 'x-api-key': key }),
     'anthropic-version': '2023-06-01',
     'anthropic-beta': 'server-side-fallback-2026-07-01',
     'content-type': 'application/json',
@@ -816,6 +821,8 @@ async function run() {
       report.restored = true;
       await draw();
       if (!convo[convo.length - 1].answer) search();
+    } else if (await needsSetup()) {
+      await setupQuestion();
     } else {
       showWelcome();
       await draw();
@@ -837,6 +844,59 @@ async function run() {
   await startTurn(text);
   await fallbackAnswer();
   await closed;
+}
+
+// First-run setup: a few questions in the chat box, written into the
+// preferences file in iCloud (Files › iCloud Drive › Scriptable). Runs when
+// there's no preferences file yet, or it still has the blanks to fill in.
+const SETUP_QUESTIONS = [
+  { key: 'home', q: 'Where’s home?', hint: 'Neighborhood or cross streets, e.g. “West Village” or “Bedford Ave & N 7th”. Used to judge which theaters are close.' },
+  { key: 'work', q: 'Where are you on weekday daytimes?', hint: 'e.g. “office near Union Square”, or “remote”.' },
+  { key: 'out', q: 'Any AMC theaters you never want?', hint: `Seat Scout checks: ${THEATERS.map((t) => t.name.replace('AMC ', '')).join(', ')}. Type any to skip, or “none”.` },
+  { key: 'people', q: 'Who do you usually go with?', hint: 'And anything that matters, e.g. “Sam, lives near Lincoln Square”. Or “skip”.' },
+  { key: 'extra', q: 'Anything else about how you like to go?', hint: 'e.g. “love recliners”, “always Dolby”, “no AMC A-List, so cheaper is better”, “not after 10pm”. Or “skip”.' },
+];
+let setup = null; // { i, answers } while the questions are on screen
+
+async function needsSetup() {
+  try {
+    const fm = FileManager.iCloud();
+    const path = fm.joinPath(fm.documentsDirectory(), 'Seat Scout preferences.md');
+    if (!fm.fileExists(path)) return true;
+    await fm.downloadFileFromiCloud(path);
+    return /\(your neighborhood/i.test(fm.readString(path));
+  } catch (e) { return false; } // iCloud off: skip setup, use the built-in copy
+}
+async function setupQuestion() {
+  setup = setup || { i: 0, answers: {} };
+  const s = SETUP_QUESTIONS[setup.i];
+  Object.assign(state, {
+    sub: `Setup ${setup.i + 1} of ${SETUP_QUESTIONS.length}`, headline: s.q, note: s.hint,
+    placeholder: 'Type your answer…', options: [], checked: [], alternatives: [], log: [],
+    past: [], you: '', done: false, reload: false, debug: false, startOver: false,
+  });
+  await draw();
+}
+async function setupAnswer(text) {
+  const s = SETUP_QUESTIONS[setup.i];
+  setup.answers[s.key] = /^(skip|none|no|n\/a|-)\.?$/i.test(text.trim()) ? '' : text.trim();
+  setup.i++;
+  if (setup.i < SETUP_QUESTIONS.length) return setupQuestion();
+  const a = setup.answers;
+  setup = null;
+  let prefs = DEFAULT_PREFERENCES
+    .replace(/^- Home: \(.*\)\.?$/m, `- Home: ${a.home || 'not given'}. Judge which theaters are closest from there.`)
+    .replace(/^- Work: \(.*\)\.?$/m, `- Work: ${a.work || 'not given'}. On weekdays before ~6pm the user is usually coming from there.`)
+    .replace(/^- Theaters that are out: \(.*\)\.?$/m, `- Theaters that are out: ${a.out || 'none'}.`)
+    .replace(/^- People you often go with: \(.*\)\.?$/m, `- People the user often goes with: ${a.people || 'not given'}.`);
+  if (a.extra) prefs = `${prefs.trimEnd()}\n\n## From setup\n- ${a.extra}\n`;
+  try {
+    const fm = FileManager.iCloud();
+    fm.writeString(fm.joinPath(fm.documentsDirectory(), 'Seat Scout preferences.md'), prefs);
+  } catch (e) { report.setupError = String(e); }
+  showWelcome();
+  state.note = 'All set. Your answers are saved in Files › iCloud Drive › Scriptable › “Seat Scout preferences.md”: edit it anytime. Now: what do you want to see?';
+  await draw();
 }
 
 // The conversation: each turn is what you typed and the answer it got.
@@ -909,7 +969,7 @@ function firstOk(ps) {
 }
 function raced(k, make) { const fresh = make(); return track(k, inflight[k] ? firstOk([inflight[k], fresh]) : fresh); }
 
-function retryable(e) { return !/bot check|declined|authentication|invalid x-api-key/i.test(String(e)); }
+function retryable(e) { return !/bot check|declined|authentication|invalid x-api-key|invite code|limit .* is used up|server’s Claude key/i.test(String(e)); }
 async function twice(fn) {
   try { return await fn(); } catch (e) {
     if (!retryable(e)) throw e;
