@@ -2,20 +2,28 @@
 
 Type the movie, get the best AMC seats that fit your calendar. Runs in
 [Scriptable](https://apps.apple.com/app/scriptable/id1405459188) on your iPhone:
-your calendar and AMC's seat maps are read on the phone, and Claude (with your
-own Anthropic API key) weighs the options against your preferences. It never
-buys anything: **Reserve** opens AMC's seat page with the seats selected, and
-you tap Continue yourself.
+your calendar and AMC's seat maps are read on the phone, and Claude weighs the
+options against your preferences. It never buys anything: **Reserve** opens
+AMC's seat page with the seats selected, and you tap Continue yourself.
 
-## Install
-1. Install Scriptable from the App Store.
-2. In Scriptable, tap **+**, paste the contents of [`loader.js`](loader.js), and
-   name the script **Seat Scout**.
-3. Run it. The first time, it asks for an Anthropic API key
-   ([platform.claude.com](https://platform.claude.com) → API keys) and for
-   calendar access. The key stays in your phone's keychain.
-4. Fill in your details in **Files › iCloud Drive › Scriptable › Seat Scout
-   preferences.md** (home, work, theaters you never want, who you go with).
+## Install (about 3 minutes)
+1. Install **Scriptable** from the App Store.
+2. Open [`loader.js`](loader.js), tap the copy button (top right of the code).
+3. In Scriptable, tap **+**, paste, and name the script **Seat Scout** (tap the
+   title at the top). Tap **Done**.
+4. Tap the script to run it. The first time it asks for:
+   - your **invite code** (if someone gave you one), or your own Anthropic API
+     key ([platform.claude.com](https://platform.claude.com) → API keys). It
+     stays in your phone's keychain.
+   - **calendar access**. If you use Google Calendar, add it to the iPhone
+     Calendar app first (Settings › Apps › Calendar › Calendar Accounts).
+   - five quick questions (home, work, theaters you skip, who you go with,
+     anything else). You can change the answers later in **Files › iCloud Drive
+     › Scriptable › Seat Scout preferences.md**.
+5. Optional: in Scriptable, long-press **Seat Scout** › **Add to Home Screen**.
+
+Then type something like “Wicked with Sam this weekend”. Keep Scriptable open
+while it works (about a minute).
 
 The loader downloads the latest `seat-scout.js` from this repository each time
 it opens, so you get updates without re-pasting. It keeps the last copy for
@@ -23,8 +31,11 @@ when you have no signal.
 
 ## Cost
 Each search makes two Claude calls, roughly 25-50¢ depending on how wide the
-search is.
+search is. With an invite code, whoever gave it to you pays, up to a monthly
+limit.
 
 ## Privacy
-Your calendar, preferences and API key stay on your phone and go only to
-Anthropic's API (for the Claude calls) and AMC's website (to read listings).
+Your calendar and preferences stay on your phone. Each search sends the
+relevant parts to Claude: directly with your own key, or through the Seat Scout
+server ([`proxy-worker.js`](proxy-worker.js)) with an invite code, which keeps
+only a per-code monthly total. The phone also reads AMC's website.
