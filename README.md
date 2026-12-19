@@ -15,11 +15,12 @@ AMC's seat page with the seats selected, and you tap Continue yourself.
    - your **invite code** (if someone gave you one), or your own Anthropic API
      key ([platform.claude.com](https://platform.claude.com) → API keys). It
      stays in your phone's keychain.
-   - **calendar access**. If you use Google Calendar, add it to the iPhone
+   - **calendar access** (Personalize only). If you use Google Calendar, add it to the iPhone
      Calendar app first (Settings › Apps › Calendar › Calendar Accounts).
-   - five quick questions (home, work, theaters you skip, who you go with,
-     anything else). You can change the answers later in **Files › iCloud Drive
-     › Scriptable › Seat Scout preferences.md**.
+   - **Just search** or **Personalize**. Just search checks all Manhattan AMCs
+     and never reads your calendar. Personalize asks five quick questions (home,
+     work, theaters you skip, who you go with, anything else) and uses your
+     calendar; you can switch to it later from the start screen.
 5. Optional: in Scriptable, long-press **Seat Scout** › **Add to Home Screen**.
 
 Then type something like “Wicked with Sam this weekend”. Keep Scriptable open
