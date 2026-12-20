@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.22';
+const VERSION = '1.23';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -974,6 +974,12 @@ async function startTurn(text) {
   state.startOver = true;
   return search();
 }
+// True when the user asked, anywhere in the conversation, not to use their
+// calendar: "ignore my calendar", "no calendar restrictions", "skip the calendar"...
+function askedToSkipCalendar(text) {
+  return /\b(ignore|ignoring|forget|skip|without|no|disregard|don.?t (use|check|look at))\b[^.\n]{0,25}\bcalendar\b|\bcalendar\b[^.\n]{0,15}\b(off|aside|doesn.?t matter)\b/i.test(String(text || ''));
+}
+
 function conversationSoFar() {
   const earlier = convo.slice(0, -1).map((t) => `User: ${t.user}\nYou answered: ${t.answer ? JSON.stringify(t.answer) : '(no answer)'}`);
   const latest = convo[convo.length - 1].user;
@@ -1031,14 +1037,18 @@ async function search() {
 
   try {
     if (mine > 1) await step('Reloading: keeping what was already done…');
-    const calendarOn = useCalendar();
+    // "Ignore my calendar" anywhere in this conversation switches it off in
+    // code, not just in the prompt, so Claude can't fall back on it.
+    const skipCalendar = askedToSkipCalendar(convo.map((t) => t.user).join('\n'));
+    const calendarOn = useCalendar() && !skipCalendar;
+    if (skipCalendar && useCalendar()) await step('Not using your calendar for this search.');
     if (calendarOn) await step('Reading your calendar…');
     const now = new Date();
     const calendar = calendarOn ? await readCalendar() : '';
     const preferences = await loadPreferences();
     if (calendarOn && /\(your neighborhood/i.test(preferences)) await say('Tip: fill in Home and Work in Files › iCloud Drive › Scriptable › “Seat Scout preferences.md” for better picks.');
     live();
-    const quickNote = calendarOn ? '' : '\n\n## Quick start (overrides the above where they disagree)\n- The calendar is NOT connected: you know nothing about the user\'s schedule. Assume they are free; skip every rule that depends on calendar events, and never mention the calendar, conflicts or "free evenings".\n- Home and work are unknown: treat all theaters as equally convenient and pick on seats, format and time.\n- With no day named, prefer evenings (6-9pm starts) and weekend afternoons, soonest first; give options on different days.';
+    const quickNote = skipCalendar && useCalendar() ? '\n\n## This search (overrides the above where they disagree)\n- The user asked to ignore their calendar. You are not given it: assume they are free at any time. Drop every rule that depends on the calendar or their schedule: calendar conflicts, the workday, weekday 4:30pm starts, weekend mornings, no late show straight from work, and choosing days by how the calendar flows. Keep the seat rules, seats together and the 11:30pm end unless they lift those too.\n- Home and work in the preferences still help pick a convenient theater, but only as a tiebreaker.\n- Never mention the calendar, conflicts or "free evenings".\n- If they ask to look further out, go weeks or months ahead as far as AMC has listings.' : calendarOn ? '' : '\n\n## Quick start (overrides the above where they disagree)\n- The calendar is NOT connected: you know nothing about the user\'s schedule. Assume they are free; skip every rule that depends on calendar events, and never mention the calendar, conflicts or "free evenings".\n- Home and work are unknown: treat all theaters as equally convenient and pick on seats, format and time.\n- With no day named, prefer evenings (6-9pm starts) and weekend afternoons, soonest first; give options on different days.';
     const system = `You plan movie outings for one person in New York, using their preferences${calendarOn ? ' and calendar' : ''}. Today is ${stamp(now)}.\n\n${preferences}${quickNote}\n\n${JUDGING}`;
     const seenFormats = knownFormats();
     const theaterList = THEATERS.map((t) => {
