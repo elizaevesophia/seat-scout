@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.25';
+const VERSION = '1.26';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -544,7 +544,22 @@ function countAmcPage(url) {
   if (/\/seats\b/.test(url)) c.seatMaps += 1; else c.listings += 1;
   noteAmcPages();
 }
+// How thorough each message's search was, cache included: theater-days and
+// showtimes looked at, seat maps checked (fresh from AMC or reused) and failures.
+const ZERO_COVERAGE = { theaterDays: 0, theaterDaysFailed: 0, showtimesFit: 0, seatMapsChecked: 0, seatMapsReused: 0, seatMapsFailed: 0 };
+function noteCoverage(field) {
+  const turn = convo[convo.length - 1];
+  if (!turn) return;
+  const c = turn.coverage || (turn.coverage = { ...ZERO_COVERAGE });
+  c[field] += 1;
+  noteAmcPages();
+}
 function noteAmcPages() {
+  const cov = convo.map((t) => t.coverage || ZERO_COVERAGE);
+  report.coverage = {
+    thread: cov.reduce((a, c) => { const o = {}; Object.keys(ZERO_COVERAGE).forEach((k) => { o[k] = a[k] + c[k]; }); return o; }, { ...ZERO_COVERAGE }),
+    perMessage: cov.map((c, i) => `${i + 1}: ${c.theaterDays} theater-days (${c.theaterDaysFailed} failed), ${c.showtimesFit} showtimes fit, ${c.seatMapsChecked} seat maps checked (${c.seatMapsReused} reused, ${c.seatMapsFailed} failed)`),
+  };
   const each = convo.map((t) => t.amcPages || { listings: 0, seatMaps: 0 });
   report.amcPages = {
     thread: each.reduce((a, c) => ({ listings: a.listings + c.listings, seatMaps: a.seatMaps + c.seatMaps }), { listings: 0, seatMaps: 0 }),
@@ -1052,6 +1067,8 @@ async function search() {
   const { key } = runCtx;
   const turn = convo[convo.length - 1];
   const asked = conversationSoFar();
+  // A reload redoes this message's search: count its thoroughness afresh.
+  turn.coverage = { ...ZERO_COVERAGE };
   Object.assign(state, { headline: '', note: '', options: [], checked: [], alternatives: [], altLabel: '', log: [], done: false, reload: true, debug: true });
   picks = [];
   await draw();
@@ -1106,11 +1123,13 @@ async function search() {
 
     async function listingsFor(day, theater) {
       const ck = `${theater.slug}|${day.date}`;
+      noteCoverage('theaterDays');
       if (cache.showtimes[ck]) return cache.showtimes[ck];
       try {
         cache.showtimes[ck] = await shared(`L${ck}`, () => twice(() => withPage((wv) => getShowtimes(wv, theater, day.date))));
         return cache.showtimes[ck];
       } catch (e) {
+        noteCoverage('theaterDaysFailed');
         if (!retryable(e)) throw e;
         // One slow theater doesn't sink the search: skip it and say so.
         return { failed: String(e.message || e), showtimes: [], runtimes: {}, headings: [] };
@@ -1119,7 +1138,8 @@ async function search() {
     async function seatsFor(s) {
       // Seats sell: a seat map read in the last 20 minutes is reused, older ones are read again.
       const kept = cache.seats[s.id];
-      if (kept && Date.now() - (kept.at || 0) < 20 * 60000) return kept;
+      noteCoverage('seatMapsChecked');
+      if (kept && Date.now() - (kept.at || 0) < 20 * 60000) { noteCoverage('seatMapsReused'); return kept; }
       try {
         const r = await shared(`S${s.id}`, () => twice(() => withPage(async (wv) => {
           const got = await getSeats(wv, s.id);
@@ -1130,6 +1150,7 @@ async function search() {
         return r;
       } catch (e) {
         if (String(e).includes(SUPERSEDED)) throw e;
+        noteCoverage('seatMapsFailed');
         return { error: String(e.message || e) };
       }
     }
@@ -1217,6 +1238,7 @@ async function search() {
         // Calendar fit: closest to the day's ideal start, at the more convenient
         // theater (each step down the theater list counts like 45 minutes).
         for (const s of fits) {
+          noteCoverage('showtimesFit');
           candidates.push({ ...s, day: day.date, theater, runtimeText: (got.runtimes || {})[s.slug] || '', rank: ti * 45 + Math.abs(mins(s.start) - ideal) + (plan.dolby === 'preferred' && !isDolby(s) ? 90 : 0) });
         }
       });
