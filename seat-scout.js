@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.46';
+const VERSION = '1.47';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -274,6 +274,11 @@ main{padding:18px 16px calc(96px + env(safe-area-inset-bottom))}
 a.btn{display:flex;align-items:center;justify-content:center;min-height:46px;padding:0 8px;white-space:nowrap;border-radius:12px;text-decoration:none;font-weight:700;font-size:16px;color:var(--text);border:1px solid #3a3a3a;background:transparent}
 a.btn.primary{background:var(--red);border-color:var(--red);color:#fff}
 a.btn.done{color:var(--muted)}
+a.btn.sel{border-color:var(--red);color:var(--redText)}
+.card.picked{border-color:var(--red)}
+.sharebar{position:fixed;left:0;right:0;bottom:calc(66px + env(safe-area-inset-bottom));display:flex;gap:10px;align-items:center;padding:10px 12px;background:rgba(10,10,10,.96);border-top:1px solid var(--line)}
+.sharebar a.btn{flex:1}.sharebar a.x{color:var(--muted);font-size:15px;padding:0 6px}
+.sharing main{padding-bottom:calc(160px + env(safe-area-inset-bottom))}
 .box{border:1px solid var(--line);border-radius:14px;padding:10px 14px;margin:0 0 12px}
 .box ul{margin:0;padding-left:18px;color:var(--muted);font-size:15px}.box li{margin:3px 0}
 .rk a,.rk div.x{display:flex;align-items:center;gap:12px;padding:11px 2px;border-bottom:1px solid var(--line);color:inherit;text-decoration:none}
@@ -321,7 +326,7 @@ function render(s){
   if(s.note)m.appendChild(el('div','note',s.note));
   (s.options||[]).forEach(function(o,i){
     var v=o.view||{}, k=v.grade||'';
-    var c=el('div','card'+(i===0&&(s.options.length>1)?' top':''));
+    var c=el('div','card'+(i===0&&(s.options.length>1)?' top':'')+((s.shareSel||[]).indexOf(i)>=0?' picked':''));
     if(i===0&&s.options.length>1)c.appendChild(el('div','tag','Top pick'));
     var r1=el('div','r1'), tx=el('div');
     tx.appendChild(el('div','when',o.day+' · '+o.time));
@@ -344,7 +349,8 @@ function render(s){
     var a=el('div','acts');
     a.appendChild(btn('btn primary','Reserve','seatscout://reserve/'+i));
     a.appendChild(btn('btn'+(o.added?' done':''),o.added?'✓ Added':'+ Calendar','seatscout://add/'+i));
-    a.appendChild(btn('btn','Share','seatscout://share/'+i));
+    var on=(s.shareSel||[]).indexOf(i)>=0;
+    a.appendChild(btn('btn'+(on?' sel':''),on?'✓ Share':'Share','seatscout://share/'+i));
     c.appendChild(a);m.appendChild(c);
   });
   if(s.alternatives&&s.alternatives.length){
@@ -382,6 +388,10 @@ function render(s){
   if(s.startOver&&s.done)ln.appendChild(btn('','Start over with a new movie','seatscout://reset'));
   if(s.debug)ln.appendChild(btn('','Copy debug report','seatscout://debug'));
   if(ln.childNodes.length)m.appendChild(ln);
+  var old=document.getElementById('sb');if(old)old.remove();
+  var n=(s.shareSel||[]).length;
+  if(n){var sb=el('div','sharebar');sb.id='sb';sb.appendChild(btn('btn primary',n===1?'Send this pick':'Send '+n+' picks · ask which works','seatscout://sendshare'));sb.appendChild(btn('x','Cancel','seatscout://sharecancel'));document.body.appendChild(sb);}
+  document.body.classList.toggle('sharing',!!n);
   // When the answer arrives, jump to it (its headline, just under the header),
   // instead of leaving the reader at the bottom where the progress steps were.
   var arrived=s.done&&!window.__wasDone&&((s.options&&s.options.length)||s.headline);
@@ -435,10 +445,98 @@ function forgetSession() {
 }
 
 // Share an option, e.g. to check with a friend before booking.
-async function shareOption(i) {
-  const p = picks[i], o = state.options[i];
-  if (!p || !o) return;
-  try { await ShareSheet.present([`${p.movie}: ${optText(o)}\n${p.url.replace(/\/seats$/, '')}`]); } catch (e) { /* cancelled */ }
+// ---- share begin (the image and message sent to friends; previewed in test/share-preview) ----
+const GRADE_COLORS = { Great: '#2fbf63', Good: '#f0b35a', Poor: '#e5484d' };
+// What a friend receives: a picture of the picks, the same layout as the app's
+// cards, plus a plain message. With more than one pick it asks which works.
+function shareText(items) {
+  const ask = items.length > 1;
+  const { pick, o } = items[0];
+  const title = `${pick.movie}${o.format ? ` (${o.format})` : ''}`;
+  const lines = items.map(({ o: x, pick: p }, k) => {
+    const lead = ask ? `${k + 1}. ` : '';
+    const g = x.view && x.view.grade, many = (p.seats || []).length > 1;
+    const seat = `${x.seats}${g === 'Great' || g === 'Good' ? `, ${g.toLowerCase()} seat${many ? 's' : ''}` : ''}`;
+    return `${lead}${x.day} · ${x.time} · ${x.theater}\n${ask ? '    ' : ''}${seat} · out ${x.out}${ask ? '' : `\n${p.url.replace(/\/seats$/, '')}`}`;
+  });
+  const nums = items.map((_, k) => k + 1);
+  const reply = ask ? `\n\nWhich works for you? Reply ${nums.slice(0, -1).join(', ')} or ${nums[nums.length - 1]}.` : '';
+  return `${ask ? `Want to see ${title}?` : title}\n\n${lines.join('\n\n')}${reply}`;
+}
+function shareImage(items) {
+  const ask = items.length > 1;
+  const W = 600, pad = 24, rowH = 132, gap = 12, headH = 104, footH = ask ? 58 : 18;
+  const H = headH + items.length * (rowH + gap) - gap + footH + pad;
+  const dc = new DrawContext();
+  dc.size = new Size(W, H); dc.opaque = true; dc.respectScreenScale = true;
+  const shape = (hex, x, y, w, h, r, ellipse) => {
+    dc.setFillColor(new Color(hex));
+    const p = new Path();
+    if (ellipse) p.addEllipse(new Rect(x, y, w, h)); else p.addRoundedRect(new Rect(x, y, w, h), r, r);
+    dc.addPath(p); dc.fillPath();
+  };
+  const text = (t, x, y, w, h, font, hex, center) => {
+    dc.setFont(font); dc.setTextColor(new Color(hex));
+    if (center) dc.setTextAlignedCenter(); else dc.setTextAlignedLeft();
+    dc.drawTextInRect(String(t), new Rect(x, y, w, h));
+  };
+  shape('#0a0a0a', 0, 0, W, H, 0);
+  const { pick, o } = items[0];
+  shape('#e1252f', pad + 1, pad + 4, 9, 9, 2);
+  text('SEAT SCOUT', pad + 18, pad, 200, 18, Font.heavySystemFont(12), '#a3a3a3');
+  text(pick.movie, pad, pad + 22, W - pad * 2, 34, Font.heavySystemFont(26), '#f5f5f5');
+  text(ask ? `${o.format ? `${o.format} · ` : ''}Which works for you?` : o.format || ' ', pad, pad + 54, W - pad * 2, 24, Font.semiboldSystemFont(16), ask ? '#ff5a60' : '#a3a3a3');
+  items.forEach(({ o: x }, k) => {
+    const y = headH + k * (rowH + gap), cx = pad, cw = W - pad * 2;
+    shape('#161616', cx, y, cw, rowH, 16);
+    let tx = cx + 18;
+    if (ask) {
+      shape('#e1252f', cx + 16, y + 18, 30, 30, 0, true);
+      text(String(k + 1), cx + 16, y + 22, 30, 24, Font.heavySystemFont(17), '#ffffff', true);
+      tx = cx + 60;
+    }
+    const tw = cw - (tx - cx) - 150;
+    text(`${x.day} · ${x.time}`, tx, y + 16, tw + 40, 28, Font.heavySystemFont(21), '#f5f5f5');
+    text(x.theater, tx, y + 44, tw, 22, Font.systemFont(16), '#a3a3a3');
+    const g = x.view && x.view.grade, color = GRADE_COLORS[g] || '#3a3a3a';
+    const bars = g === 'Great' ? 3 : g === 'Good' ? 2 : g ? 1 : 0;
+    for (let b = 0; b < 3; b++) shape(b < bars ? color : '#3a3a3a', tx + b * 19, y + 81, 16, 7, 2);
+    text(`${g ? `${g} · ` : ''}${x.seats}`, tx + 64, y + 73, tw + 20, 24, Font.boldSystemFont(17), '#f5f5f5');
+    text(`Out ${x.out}`, tx, y + 99, tw, 20, Font.systemFont(14), '#a3a3a3');
+    // The room in miniature, with the seat lit in its grade's color.
+    const mx = cx + cw - 128, my = y + 20, mw = 108, mh = 90;
+    shape('#0e0e0e', mx, my, mw, mh, 10);
+    shape('#e8e8e8', mx + 12, my + 8, mw - 24, 3, 1.5);
+    const v = x.view || {}, rr = v.pos ? Math.max(0, Math.min(5, Math.round(v.pos[0] * 5))) : -1, n = Math.min(3, v.n || 1);
+    const c0 = v.pos ? Math.max(0, Math.min(9 - n, Math.round((Math.max(-1, Math.min(1, v.pos[1])) + 1) * 4) - Math.floor((n - 1) / 2))) : -1;
+    for (let r = 0; r < 6; r++) for (let c = 0; c < 9; c++) {
+      const lit = r === rr && c >= c0 && c < c0 + n;
+      shape(lit ? color : r < 2 ? '#262626' : '#3a3a3a', mx + 10 + c * 10, my + 22 + r * 10, 8, 6, 2);
+    }
+  });
+  if (ask) text(`Reply ${items.map((_, k) => k + 1).join(', ').replace(/, (\d+)$/, ' or $1')}`, pad, H - pad - footH + 18, W - pad * 2, 26, Font.semiboldSystemFont(16), '#a3a3a3', true);
+  return dc.getImage();
+}
+// ---- share end ----
+// Share: tap Share on the cards to pick which to send, then Send in the bar.
+function toggleShare(i) {
+  if (!state.options[i]) return draw();
+  const sel = new Set(state.shareSel || []);
+  if (sel.has(i)) sel.delete(i); else sel.add(i);
+  state.shareSel = [...sel].sort((a, b) => a - b);
+  return draw();
+}
+async function sendShare() {
+  const items = (state.shareSel || []).map((i) => ({ pick: picks[i], o: state.options[i] })).filter((x) => x.pick && x.o);
+  if (!items.length) return;
+  const message = shareText(items);
+  let image = null;
+  try { image = shareImage(items); } catch (e) { report.shareError = String(e); }
+  try {
+    await ShareSheet.present(image ? [image, message] : [message]);
+    state.shareSel = [];
+    await draw();
+  } catch (e) { /* cancelled: keep the selection */ }
 }
 const t0 = Date.now();
 async function say(line) {
@@ -454,6 +552,8 @@ screen.shouldAllowRequest = (req) => {
   if (action === 'debug') { Pasteboard.copy(debugReport()); return false; }
   if (action === 'reload') { search(); return false; }
   if (action === 'reset') { startOver(); return false; }
+  if (action === 'sendshare') { sendShare(); return false; }
+  if (action === 'sharecancel') { state.shareSel = []; draw(); return false; }
   if (action === 'ask') {
     let text = '';
     try { text = decodeURIComponent(idx || '').trim(); } catch (e) { text = ''; }
@@ -464,7 +564,7 @@ screen.shouldAllowRequest = (req) => {
   if (!pick) return false;
   if (action === 'open') Safari.open(pick.url);
   if (action === 'reserve') reserve(Number(idx));
-  if (action === 'share') shareOption(Number(idx));
+  if (action === 'share') toggleShare(Number(idx));
   if (action === 'add') addToCalendar(Number(idx));
   return false;
 };
@@ -1317,7 +1417,7 @@ async function search() {
   const asked = conversationSoFar();
   // A reload redoes this message's search: count its thoroughness afresh.
   turn.coverage = { ...ZERO_COVERAGE };
-  Object.assign(state, { headline: '', note: '', options: [], ranked: [], readBack: [], examples: [], checked: [], alternatives: [], altLabel: '', log: [], done: false, reload: true, debug: true });
+  Object.assign(state, { headline: '', note: '', options: [], ranked: [], readBack: [], examples: [], shareSel: [], checked: [], alternatives: [], altLabel: '', log: [], done: false, reload: true, debug: true });
   picks = [];
   await draw();
 
