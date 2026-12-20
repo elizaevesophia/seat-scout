@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.45';
+const VERSION = '1.46';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -260,13 +260,14 @@ main{padding:18px 16px calc(96px + env(safe-area-inset-bottom))}
 .seatmap{flex:none;display:grid;grid-template-columns:repeat(9,7px);gap:3px;padding:14px 8px 8px;border-radius:10px;background:#0e0e0e;border:1px solid var(--line);position:relative}
 .seatmap:before{content:'';position:absolute;left:10px;right:10px;top:5px;height:3px;border-radius:3px;background:#e8e8e8;box-shadow:0 2px 8px rgba(255,255,255,.25)}
 .seatmap b{height:6px;border-radius:2px;background:#3a3a3a}.seatmap b.front{opacity:.4}
-.seatmap b.me{background:var(--red);box-shadow:0 0 6px var(--red)}
+.seatmap b.me{background:#e8e8e8;box-shadow:0 0 6px rgba(255,255,255,.6)}
+.seatmap b.mGreat{background:#2fbf63;box-shadow:0 0 6px #2fbf63}.seatmap b.mGood{background:#f0b35a;box-shadow:0 0 6px #f0b35a}.seatmap b.mPoor{background:#e5484d;box-shadow:0 0 6px #e5484d}
 .sl{display:flex;align-items:center;gap:10px;margin-top:14px;font-weight:700;font-size:17px}
 .grade{display:inline-flex;align-items:center;gap:7px;font-size:14px;font-weight:800;letter-spacing:.02em}
 .pips{display:inline-flex;gap:3px}.pips i{width:14px;height:6px;border-radius:2px;background:#3a3a3a}
-.gGreat .pips i{background:var(--red)}
-.gGood .pips i:nth-child(-n+2){background:var(--red)}
-.gPoor .pips i:first-child{background:#8a8a8a}.gPoor{color:var(--muted)}
+.gGreat .pips i{background:#2fbf63}
+.gGood .pips i:nth-child(-n+2){background:#f0b35a}
+.gPoor .pips i:first-child{background:#e5484d}
 .meta{color:var(--muted);font-size:15px;margin-top:6px}
 .warn{margin-top:6px;font-size:15px;color:var(--amber)}
 .acts{display:grid;grid-template-columns:1.2fr 1fr .9fr;gap:8px;margin-top:14px}
@@ -330,7 +331,7 @@ function render(s){
       // The room in miniature: screen on top, the front rows faded, your seat lit.
       var g=el('div','seatmap'), rr=Math.max(0,Math.min(5,Math.round(v.pos[0]*5))), n=Math.min(3,v.n||1);
       var c0=Math.max(0,Math.min(9-n,Math.round((Math.max(-1,Math.min(1,v.pos[1]))+1)*4)-Math.floor((n-1)/2)));
-      for(var y=0;y<6;y++)for(var x=0;x<9;x++){var b=el('b',y<2?'front':'');if(y===rr&&x>=c0&&x<c0+n)b.className='me';g.appendChild(b);}
+      for(var y=0;y<6;y++)for(var x=0;x<9;x++){var b=el('b',y<2?'front':'');if(y===rr&&x>=c0&&x<c0+n)b.className='me m'+k;g.appendChild(b);}
       r1.appendChild(g);
     }
     c.appendChild(r1);
