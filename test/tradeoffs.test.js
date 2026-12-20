@@ -1,0 +1,118 @@
+'use strict';
+// The phone app's per-search tradeoffs (seat-scout.js, between the
+// "tradeoffs begin/end" markers): the same showtimes rank differently
+// depending on what the plan says this search is about.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const path = require('path');
+
+const src = fs.readFileSync(path.join(__dirname, '..', 'seat-scout.js'), 'utf8');
+const line = (re) => src.match(re)[0];
+const block = src.slice(src.indexOf('// ---- tradeoffs begin'), src.indexOf('// ---- tradeoffs end'));
+const T = new Function(`${line(/const P = .*;/)}\n${line(/const mins = .*;/)}\n${block}\nreturn { analyze, timeFit, showCost, valueOf };`)();
+
+// Plans as the planning step is told to write them (PLANNING in seat-scout.js).
+const ORDINARY = {
+  priority: 'balanced', frontRows: 'never',
+  weekdayTimes: [{ from: '16:00', to: '16:30', fit: 'stretch' }, { from: '16:30', to: '18:00', fit: 'fine' }, { from: '18:00', to: '20:30', fit: 'ideal' }, { from: '20:30', to: '21:15', fit: 'fine' }],
+  weekendTimes: [{ from: '12:00', to: '13:00', fit: 'fine' }, { from: '13:00', to: '20:00', fit: 'ideal' }, { from: '20:00', to: '21:00', fit: 'fine' }, { from: '21:00', to: '22:00', fit: 'stretch' }],
+};
+const AFTER_WORK = { ...ORDINARY, priority: 'time' };
+const VACATION_BANDS = [{ from: '00:00', to: '01:00', fit: 'onlyIfMuchBetter' }, { from: '08:30', to: '09:30', fit: 'stretch' }, { from: '09:30', to: '11:00', fit: 'fine' }, { from: '11:00', to: '21:00', fit: 'ideal' }, { from: '21:00', to: '22:30', fit: 'fine' }, { from: '22:30', to: '24:00', fit: 'stretch' }];
+const VACATION = { priority: 'balanced', frontRows: 'never', weekdayTimes: VACATION_BANDS, weekendTimes: VACATION_BANDS };
+const BROAD_70MM = {
+  priority: 'seats', frontRows: 'stretch',
+  weekdayTimes: [{ from: '00:00', to: '01:00', fit: 'onlyIfMuchBetter' }, { from: '09:00', to: '16:00', fit: 'stretch' }, { from: '16:00', to: '22:00', fit: 'ideal' }, { from: '22:00', to: '23:30', fit: 'fine' }, { from: '23:30', to: '24:00', fit: 'stretch' }],
+  weekendTimes: [{ from: '00:00', to: '01:00', fit: 'onlyIfMuchBetter' }, { from: '09:00', to: '10:00', fit: 'fine' }, { from: '10:00', to: '22:00', fit: 'ideal' }, { from: '22:00', to: '23:30', fit: 'fine' }, { from: '23:30', to: '24:00', fit: 'stretch' }],
+};
+
+const WED = '2027-01-06', SAT = '2027-01-09';
+const day = (date, fit = 'good') => ({ date, fit, from: '00:00', to: '23:59' });
+
+// The same five showtimes for every plan: seat score as read from the map.
+const SHOWS = [
+  { id: 'wed-0250', date: WED, start: '02:50', seat: 0.98 },
+  { id: 'wed-0600', date: WED, start: '06:00', seat: 0.97 },
+  { id: 'wed-1100', date: WED, start: '11:00', seat: 0.96 },
+  { id: 'wed-1900', date: WED, start: '19:00', seat: 0.78 },
+  { id: 'sat-0900', date: SAT, start: '09:00', seat: 0.95 },
+  { id: 'sat-2300', date: SAT, start: '23:00', seat: 0.93 },
+];
+function ranking(plan) {
+  return SHOWS.map((s) => {
+    const { fit, cost } = T.showCost(plan, day(s.date), { start: s.start, formats: ['70mm'] });
+    return { id: s.id, fit, value: T.valueOf(s.seat, cost) };
+  }).filter((x) => x.fit !== 'never').sort((a, b) => b.value - a.value);
+}
+
+test('middle-of-the-night shows are never read, in any of these searches', () => {
+  for (const plan of [ORDINARY, AFTER_WORK, VACATION, BROAD_70MM]) {
+    const ids = ranking(plan).map((x) => x.id);
+    assert.ok(!ids.includes('wed-0250') && !ids.includes('wed-0600'), JSON.stringify(ids));
+  }
+});
+
+test('after work: weekday daytime is out, and the evening show wins', () => {
+  const r = ranking(AFTER_WORK);
+  assert.ok(!r.some((x) => x.id === 'wed-1100'));
+  assert.strictEqual(r[0].id, 'wed-1900');
+});
+
+test('on vacation: the same weekday 11am show is in, and its better seats win', () => {
+  const r = ranking(VACATION);
+  assert.strictEqual(r.find((x) => x.id === 'wed-1100').fit, 'ideal');
+  assert.strictEqual(r[0].id, 'wed-1100');
+});
+
+test('broad 70mm search: great seats at 9am or 11pm beat OK seats at 7pm', () => {
+  const r = ranking(BROAD_70MM).map((x) => x.id);
+  assert.ok(r.indexOf('sat-0900') < r.indexOf('wed-1900'), r.join());
+  assert.ok(r.indexOf('sat-2300') < r.indexOf('wed-1900'), r.join());
+});
+
+test('time priority: a great seat at a stretch hour loses to a good seat at an ideal one', () => {
+  const plan = { ...AFTER_WORK };
+  const late = T.valueOf(0.95, T.showCost(plan, day(SAT), { start: '21:30' }).cost);
+  const prime = T.valueOf(0.8, T.showCost(plan, day(SAT), { start: '19:00' }).cost);
+  assert.ok(prime > late, `${prime} vs ${late}`);
+  const seats = { ...plan, priority: 'seats' };
+  const late2 = T.valueOf(0.95, T.showCost(seats, day(SAT), { start: '21:30' }).cost);
+  const prime2 = T.valueOf(0.8, T.showCost(seats, day(SAT), { start: '19:00' }).cost);
+  assert.ok(late2 > prime2, `${late2} vs ${prime2}`);
+});
+
+test('the calendar window is a hard limit; a tight day costs more', () => {
+  assert.strictEqual(T.timeFit(ORDINARY, { date: WED, from: '19:30', to: '23:59' }, '19:00'), 'never');
+  const easy = T.showCost(ORDINARY, day(WED, 'great'), { start: '19:00' }).cost;
+  const tight = T.showCost(ORDINARY, day(WED, 'tight'), { start: '19:00' }).cost;
+  assert.ok(tight > easy);
+});
+
+// Seat maps: 10 rows x 10 seats, rows 0 (front) to 9.
+function map(openRows) {
+  const seats = [];
+  for (let r = 0; r < 10; r++) for (let c = 0; c < 10; c++)
+    seats.push({ r, c, n: `${String.fromCharCode(65 + r)}${c + 1}`, a: openRows.includes(r), k: 'standard' });
+  return seats;
+}
+
+test('front rows: never excluded, stretch allowed but ranked low, fine graded closer', () => {
+  const frontOnly = map([1, 2]);
+  assert.match(T.analyze(frontOnly, 2, { policy: 'never' }).grade, /^none together/);
+  const stretch = T.analyze(frontOnly, 2, { policy: 'stretch' });
+  assert.strictEqual(stretch.best[0].grade, 'Poor');
+  assert.ok(stretch.best[0].front);
+  const fine = T.analyze(map([2]), 2, { policy: 'fine' });
+  assert.notStrictEqual(fine.best[0].grade, 'Poor'); // 22% back counts as Good when closer is fine
+});
+
+test('stretch: a seat further back still beats a front-row one', () => {
+  const a = T.analyze(map([1, 8]), 2, { policy: 'stretch' });
+  assert.ok(!a.best[0].front, JSON.stringify(a.best[0]));
+});
+
+test('rows ruled out in words stay out under every policy', () => {
+  const a = T.analyze(map([0, 1, 2]), 1, { policy: 'fine', rowsOut: 2 });
+  assert.ok(a.best.every((b) => b.ids[0].startsWith('C')));
+});
