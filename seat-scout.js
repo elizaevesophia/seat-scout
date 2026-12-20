@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.26';
+const VERSION = '1.27';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -598,7 +598,7 @@ async function getShowtimes(wv, theater, day) {
   // each followed by its showtimes. Every showtime belongs to the movie and the
   // format label seen most recently above it. Labels may be text, image alt
   // text, or an icon's accessible name, in any capitalization.
-  await waitUntil(wv, `document.querySelectorAll('a[href*="/showtimes/"]').length > 0 || /attention required|just a moment|access denied|forbidden/i.test(document.title)`, 10000);
+  await waitUntil(wv, `document.querySelectorAll('a[href*="/showtimes/"]').length > 0 || /attention required|just a moment|access denied|forbidden/i.test(document.title) || /no showtimes have been announced/i.test((document.body && document.body.innerText) || '')`, 10000);
   await sleep(800);
   const r = await pageEval(wv, `(function () {
     var FORMATS = ${JSON.stringify(FORMAT_RULES)};
@@ -616,6 +616,8 @@ async function getShowtimes(wv, theater, day) {
     function read() {
       var title = document.title;
       if (/attention required|just a moment|access denied|forbidden/i.test(title)) return { blocked: true, title: title };
+      // A day AMC hasn't scheduled yet: nothing showing, and that's an answer, not a failure.
+      if (/no showtimes have been announced/i.test((document.body && document.body.innerText) || '')) return { notAnnounced: true, title: title, showtimes: [], runtimes: {}, headings: [] };
       var out = [], movies = {}, runtimes = {};
       var curSlug = '', curMovie = '', curFmt = [], curLabel = '';
       var all = document.body.getElementsByTagName('*');
@@ -661,6 +663,7 @@ async function getShowtimes(wv, theater, day) {
     try { return JSON.stringify(read()); } catch (e) { return JSON.stringify({ error: String(e) }); }
   })()`);
   if (r.blocked) throw new Error(`AMC showed a bot check ("${r.title}"). AMC’s site is blocking this phone’s connection for now. If you use a VPN, turn it off; otherwise try again later, or switch between Wi-Fi and cellular.`);
+  if (r.notAnnounced) return { showtimes: [], runtimes: {}, headings: [], notAnnounced: true };
   if (!(r.showtimes || []).length && !(r.headings || []).length) throw new Error(`the page came back empty; title "${r.title || ''}", text "${r.snippet || ''}"`);
   const seen = {};
   const showtimes = (r.showtimes || [])
@@ -1230,11 +1233,12 @@ async function search() {
           found: shows.length, inWindow: inWindow.length, fit: fits.length,
           listed: shows.map((s) => `${s.start} ${s.formats.join('/') || 'standard'}${s.section ? ` [${s.section}]` : ''}`),
           moviesOnPage: shows.length ? undefined : got.headings, error: got.error,
+          note: got.notAnnounced ? 'AMC has not announced showtimes for this day yet' : undefined,
         };
         listings.push(listing);
         report.steps.push(listing);
         const dolbyNote = plan.dolby === 'required' ? `, ${fits.length} Dolby` : '';
-        state.log.push(`${label} · ${short(theater)}: ${shows.length ? `${inWindow.length} of ${shows.length} showtimes fit${dolbyNote}` : 'not showing it'}`);
+        state.log.push(`${label} · ${short(theater)}: ${shows.length ? `${inWindow.length} of ${shows.length} showtimes fit${dolbyNote}` : got.notAnnounced ? 'no showtimes announced yet' : 'not showing it'}`);
         // Calendar fit: closest to the day's ideal start, at the more convenient
         // theater (each step down the theater list counts like 45 minutes).
         for (const s of fits) {
