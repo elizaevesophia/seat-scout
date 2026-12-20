@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.24';
+const VERSION = '1.25';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -534,20 +534,22 @@ async function waitUntil(wv, testJs, ms) {
   }
   return false;
 }
-// Every AMC page this phone loads, counted per day and kept across runs, so the
-// debug report shows how hard Seat Scout has been on AMC today.
-const amcCountPath = () => { const fm = FileManager.local(); return fm.joinPath(fm.documentsDirectory(), 'seat-scout-amc-pages.json'); };
-function amcPagesToday() {
-  const d = new Date(), today = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
-  try { const fm = FileManager.local(); const c = fm.fileExists(amcCountPath()) ? JSON.parse(fm.readString(amcCountPath())) : {}; if (c.day === today) return c; } catch (e) { /* start over */ }
-  return { day: today, listings: 0, seatMaps: 0 };
-}
-report.amcPagesToday = amcPagesToday();
+// Every AMC page loaded, counted on the message that loaded it. The counts are
+// saved with the conversation, so the debug report shows them per message and
+// for the whole thread, even after iOS closes Scriptable.
 function countAmcPage(url) {
-  const c = amcPagesToday();
+  const turn = convo[convo.length - 1];
+  if (!turn) return;
+  const c = turn.amcPages || (turn.amcPages = { listings: 0, seatMaps: 0 });
   if (/\/seats\b/.test(url)) c.seatMaps += 1; else c.listings += 1;
-  report.amcPagesToday = c;
-  try { FileManager.local().writeString(amcCountPath(), JSON.stringify(c)); } catch (e) { /* not worth stopping for */ }
+  noteAmcPages();
+}
+function noteAmcPages() {
+  const each = convo.map((t) => t.amcPages || { listings: 0, seatMaps: 0 });
+  report.amcPages = {
+    thread: each.reduce((a, c) => ({ listings: a.listings + c.listings, seatMaps: a.seatMaps + c.seatMaps }), { listings: 0, seatMaps: 0 }),
+    perMessage: each.map((c, i) => `${i + 1}: ${c.listings} listings, ${c.seatMaps} seat maps`),
+  };
 }
 
 async function openPage(wv, url) {
@@ -837,6 +839,7 @@ async function run() {
       picks = (saved.picks || []).map((p) => ({ ...p, start: new Date(p.start) }));
       report.turns = convo.map((t) => t.user);
       report.restored = true;
+      noteAmcPages();
       await draw();
       if (!convo[convo.length - 1].answer) search();
     } else if (await needsSetup()) {
@@ -982,6 +985,7 @@ async function startTurn(text) {
   if (convo.length) convo[convo.length - 1].final = true;
   convo.push({ user: text });
   report.turns = convo.map((t) => t.user);
+  noteAmcPages();
   cache.plan = null;
   cache.answer = null;
   cache.title = null;
