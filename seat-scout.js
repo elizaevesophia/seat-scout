@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.40';
+const VERSION = '1.41';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -45,6 +45,12 @@ const MAX_SEATMAPS = 24;
 // add up; follow-ups reuse what was read).
 const MAX_SEATMAPS_ALL = 60;
 const PREVIEWS_MIN = 25;
+// Seats sell fast for a popular film: a seat map read within this many minutes
+// is reused, and any showtime about to be recommended is read again if its map
+// is older than PICK_FRESH_MIN. Listings (and AMC's Almost Full labels) last longer.
+const SEAT_MAP_FRESH_MIN = 5;
+const PICK_FRESH_MIN = 2;
+const LISTINGS_FRESH_MIN = 15;
 // Seat geometry: same numbers as seat-scout on the Mac.
 const P = { idealDepth: 0.5, minDepth: 0.3, backPenalty: 0.3, edgePenalty: 0.35, depthWeight: 0.65, centerWeight: 0.35 };
 
@@ -818,6 +824,8 @@ function analyze(seats, groupSize, front = {}) {
   }
   blocks.sort((a, b) => b.score - a.score);
   const where = rowsOut ? ` past the first ${rowsOut} rows` : policy === 'never' ? ' outside the front 30%' : '';
+  const usable = seats.filter(ok).length;
+  const none = !usable ? 'sold out (no open seats)' : groupSize > 1 ? `no ${groupSize} together${where}` : `no open seat${where}`;
   return {
     open: seats.filter((s) => s.a).length,
     total: seats.length,
@@ -828,7 +836,7 @@ function analyze(seats, groupSize, front = {}) {
     // back the furthest one is: shows whether "none" means sold out or front-only.
     openUsable: seats.filter(ok).length,
     furthestOpenBack: seats.filter(ok).length ? `${Math.round(Math.max(...seats.filter(ok).map((s) => (s.r - minRow) / rowSpan)) * 100)}%` : 'none',
-    grade: blocks.length ? blocks[0].grade : `none together${where}`,
+    grade: blocks.length ? blocks[0].grade : none,
   };
 }
 
@@ -875,7 +883,9 @@ function showCost(plan, day, show, theaterIndex = 0) {
   if (clash) cost += clash.tentative ? CLASH_COST.tentative : CLASH_COST.firm;
   return { fit, cost: Math.round(cost * 100) / 100, clash: clash ? clash.what : '' };
 }
-const valueOf = (seatScore, cost) => Math.round((seatScore - cost) * 100) / 100;
+// A Poor seat never outranks a Good one on geometry alone: the grade counts too.
+const GRADE_COST = { Great: 0, Good: 0.03, Poor: 0.15 };
+const valueOf = (seatScore, cost, grade) => Math.round((seatScore - cost - (GRADE_COST[grade] || 0)) * 100) / 100;
 // ---- tradeoffs end ----
 
 // ---------- the run ----------
@@ -1294,9 +1304,10 @@ async function search() {
     async function listingsFor(day, theater) {
       const ck = `${theater.slug}|${day.date}`;
       noteCoverage('theaterDays');
-      if (cache.showtimes[ck]) return cache.showtimes[ck];
+      const keptL = cache.showtimes[ck];
+      if (keptL && Date.now() - (keptL.at || 0) < LISTINGS_FRESH_MIN * 60000) return keptL;
       try {
-        cache.showtimes[ck] = await shared(`L${ck}`, () => twice(() => withPage((wv) => getShowtimes(wv, theater, day.date))));
+        cache.showtimes[ck] = { ...(await shared(`L${ck}`, () => twice(() => withPage((wv) => getShowtimes(wv, theater, day.date))))), at: Date.now() };
         return cache.showtimes[ck];
       } catch (e) {
         noteCoverage('theaterDaysFailed');
@@ -1305,11 +1316,11 @@ async function search() {
         return { failed: String(e.message || e), showtimes: [], runtimes: {}, headings: [] };
       }
     }
-    async function seatsFor(s) {
-      // Seats sell: a seat map read in the last 20 minutes is reused, older ones are read again.
+    async function seatsFor(s, freshMin = SEAT_MAP_FRESH_MIN) {
+      // Seats sell: a recently read seat map is reused, older ones are read again.
       const kept = cache.seats[s.id];
       noteCoverage('seatMapsChecked');
-      if (kept && Date.now() - (kept.at || 0) < 20 * 60000) { noteCoverage('seatMapsReused'); return kept; }
+      if (kept && Date.now() - (kept.at || 0) < freshMin * 60000) { noteCoverage('seatMapsReused'); return kept; }
       freshMaps++;
       try {
         const r = await shared(`S${s.id}`, () => twice(() => withPage(async (wv) => {
@@ -1382,8 +1393,10 @@ async function search() {
     // wide searches: 3 good options on any days; "all": every one is read.
     const goalMet = () => depth === 'all' ? false : depth === 'wide' ? scanned.filter(isGood).length >= 3
       : new Set(scanned.filter(isGood).map((x) => x._day)).size >= Math.min(3, new Set(pool.map((c) => c.day)).size);
-    async function readOne(c) {
-      const seatsRead = await seatsFor(c);
+    async function readOne(c, freshMin) {
+      const seatsRead = await seatsFor(c, freshMin);
+      const was = scanned.findIndex((x) => x.showtimeId === c.id);
+      if (was >= 0) scanned.splice(was, 1); // read again: replace the older result
       const a = seatsRead.error ? null : analyze(seatsRead.seats, plan.groupSize || 1, front);
       report.steps.push({ seatmap: c.id, seats: seatsRead.seats ? seatsRead.seats.length : 0, open: a ? a.openUsable : undefined, furthestOpenBack: a ? a.furthestOpenBack : undefined, grade: a ? a.grade : undefined, error: seatsRead.error });
       // End time is computed, not guessed: AMC's listed runtime (or the
@@ -1393,11 +1406,11 @@ async function search() {
       scanned.push({
         showtimeId: c.id, day: `${c.label} (${c.day})`, listedStart: prettyTime(c.start), theater: c.theater.name,
         movie: c.movie, formats: c.formats, timeFit: c.fit, dayFit: c.dayFit, clash: c.clash || undefined, cost: c.cost,
-        value: a && a.best && a.best.length ? valueOf(a.best[0].score, c.cost) : null, runtimeMinutes: rt, runtimeFrom: pageRt ? 'AMC' : 'estimate',
+        value: a && a.best && a.best.length ? valueOf(a.best[0].score, c.cost, a.best[0].grade) : null, runtimeMinutes: rt, runtimeFrom: pageRt ? 'AMC' : 'estimate',
         endsAt: endOf(c.start, rt), _end: { text: endOf(c.start, rt), estimated: !pageRt },
         seats: a || { error: seatsRead.error || 'could not read seats' },
         _pick: { movie: c.movie, theater: c.theater.name, start: dateAt(c.day, c.start), runtime: rt, url: `${BASE}/showtimes/${c.id}/seats` },
-        _day: c.day, _start: c.start, _theater: c.theater.slug, _room: roomOf(c), _seatCount: seatsRead.seats ? seatsRead.seats.length : 0, // _q: how open the room was for this search: 0 = nothing usable, low = only Poor seats (e.g. the front rows), up to 1 = great seats.
+        _c: c, _at: (cache.seats[c.id] || {}).at || Date.now(), _day: c.day, _start: c.start, _theater: c.theater.slug, _room: roomOf(c), _seatCount: seatsRead.seats ? seatsRead.seats.length : 0, // _q: how open the room was for this search: 0 = nothing usable, low = only Poor seats (e.g. the front rows), up to 1 = great seats.
         _q: a && a.best && a.best.length ? (a.best[0].grade === 'Poor' ? 0.15 : 0.5 + a.best[0].score / 2) : 0, _cost: c.cost,
       });
     }
@@ -1531,6 +1544,15 @@ async function search() {
 
     // 2. Seat maps, most promising first, in passes (see readSeatMaps).
     const passInfo = await readSeatMaps(pool);
+    // 3. Before choosing: the front-runners are read again if their maps are
+    // more than a couple of minutes old (from earlier in this run, a follow-up
+    // or a reopened session), so a recommended seat is one that's still open.
+    const stale = scanned.filter((x) => x.value != null && Date.now() - x._at > PICK_FRESH_MIN * 60000)
+      .sort((p, q) => q.value - p.value).slice(0, 6).map((x) => x._c);
+    if (stale.length) {
+      await step(`Re-checking the ${stale.length} best seat map${stale.length === 1 ? '' : 's'} so the seats are still open…`);
+      for (let k = 0; k < stale.length; k += POOL_SIZE) { await Promise.all(stale.slice(k, k + POOL_SIZE).map((c) => readOne(c, PICK_FRESH_MIN))); live(); }
+    }
     const notChecked = plan.days.map((d) => d.date).filter((d) => !checkedDays.includes(d));
     // What was really read, counted here and not left to Claude: shown on the
     // screen as is, so the app never implies it checked more than it did.
@@ -1541,7 +1563,7 @@ async function search() {
 
     await step(`Read ${mapsOpened} seat map${mapsOpened === 1 ? '' : 's'}. Choosing…`);
     if (!cache.answer) {
-      const forClaude = scanned.map(({ _pick, _end, ...rest }) => rest);
+      const forClaude = scanned.map((x) => Object.fromEntries(Object.entries(x).filter(([k]) => !k.startsWith('_'))));
       cache.answer = await raced(`answer${convo.length}`, () => twice(() => askClaude(key, answerSystem(ignoreCalendar),
         `${asked}\n\nYour plan: ${JSON.stringify({ ...plan, askUser: undefined })}${cache.title ? `\n\nOn AMC the movie is listed as "${cache.title}": use that title.` : ''}\n\nCalendar around the checked days:\n${ignoreCalendar ? '(the user asked not to use it)' : calendarOn ? calendarNear(calendar, checkedDays) || '(no events)' : '(not connected)'}\n\nWhat AMC showed (only showtimes at times the plan allows had their seat maps read; "best" lists the best blocks of ${plan.groupSize} seats together under the plan's front-row rule (${plan.frontRows}${plan.frontRowsOut ? `, first ${plan.frontRowsOut} rows out` : ''}); "value" = best seat score minus "cost" (time, day, theater, by priority "${plan.priority}"); "openUsable" counts open non-accessibility seats and "furthestOpenBack" is how far back the furthest one is):\n${JSON.stringify(forClaude)}\n\nEvery showtime listed at each theater and day that was checked (time, format from AMC's labels, [section label]):\n${JSON.stringify(listings)}\n\nDays in the plan that were NOT checked: ${notChecked.length ? `${notChecked.join(', ')} (${stopReason})` : 'none'}.${plan.dolby === 'required' ? ' Only Dolby showtimes had their seat maps read.' : ''}\n\nShowtimes that fit but whose seat maps were NOT read (reason in brackets): ${unopened.length ? unopened.join('; ') : 'none'}. You may mention one as a fallback, but say its seats weren't checked.\n\nCoverage, counted by the app: ${coverageLine} Never say or imply that everything was checked unless this says "all of them". If something wasn't read, say what in "checked".\n\nGive the answer. Use only showtimeIds from the list above. "endsAt" is when they walk out (listed start + ~25 min of trailers + the runtime): use it for calendar fit and how late they get out. The user reads this at a glance on a phone: keep every field as short as its description says, and don't repeat in the note what the cards already show.`,
         ANSWER_SCHEMA, 'medium')));

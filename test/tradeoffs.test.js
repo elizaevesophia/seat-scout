@@ -117,7 +117,7 @@ function map(openRows) {
 
 test('front rows: never excluded, stretch allowed but ranked low, fine graded closer', () => {
   const frontOnly = map([1, 2]);
-  assert.match(T.analyze(frontOnly, 2, { policy: 'never' }).grade, /^none together/);
+  assert.match(T.analyze(frontOnly, 2, { policy: 'never' }).grade, /^no 2 together/);
   const stretch = T.analyze(frontOnly, 2, { policy: 'stretch' });
   assert.strictEqual(stretch.best[0].grade, 'Poor');
   assert.ok(stretch.best[0].front);
@@ -160,4 +160,14 @@ test('seats first: a calendar clash is named and ranked lower, never hidden', ()
 test('calendar "ignore": a clash never hides a showtime', () => {
   const dinner = day(WED, 'good', [{ from: '17:30', to: '20:00', what: 'Dinner at 8', tentative: false }]);
   assert.strictEqual(T.showCost({ ...ORDINARY, calendar: 'ignore' }, dinner, { start: '19:00' }).fit, 'ideal');
+});
+
+test('no seats: says sold out, or "no open seat" for one person, never "together"', () => {
+  assert.strictEqual(T.analyze(map([]), 1, { policy: 'never' }).grade, 'sold out (no open seats)');
+  assert.strictEqual(T.analyze(map([0, 1]), 1, { policy: 'never' }).grade, 'no open seat outside the front 30%');
+  assert.strictEqual(T.analyze(map([0, 1]), 2, { policy: 'never' }).grade, 'no 2 together outside the front 30%');
+});
+
+test('a Poor seat does not outrank a Good one with similar geometry', () => {
+  assert.ok(T.valueOf(0.86, 0.05, 'Good') > T.valueOf(0.87, 0.05, 'Poor'));
 });
