@@ -134,3 +134,25 @@ test('rows ruled out in words stay out under every policy', () => {
   const a = T.analyze(map([0, 1, 2]), 1, { policy: 'fine', rowsOut: 2 });
   assert.ok(a.best.every((b) => b.ids[0].startsWith('C')));
 });
+
+test('seats first is flexible by definition: a sensible hour the plan left out is a stretch, not hidden', () => {
+  const thin = { priority: 'seats', frontRows: 'stretch', weekdayTimes: [{ from: '18:00', to: '21:00', fit: 'ideal' }], weekendTimes: [] };
+  assert.strictEqual(T.timeFit(thin, day(WED), '09:00'), 'stretch');
+  assert.strictEqual(T.timeFit(thin, day(SAT), '23:00'), 'stretch');
+  assert.strictEqual(T.timeFit(thin, day(WED), '02:50'), 'never');
+  assert.strictEqual(T.timeFit(thin, day(WED), '06:00'), 'never');
+  // ...but not in a time-first search
+  assert.strictEqual(T.timeFit({ ...thin, priority: 'time' }, day(WED), '09:00'), 'never');
+});
+
+test('a time the user ruled out stays out, even in a seats-first search', () => {
+  const plan = { priority: 'seats', weekdayTimes: [{ from: '09:00', to: '10:00', fit: 'never' }], weekendTimes: [] };
+  assert.strictEqual(T.timeFit(plan, day(WED), '09:30'), 'never');
+});
+
+test('seats first: a calendar clash is named and ranked lower, never hidden', () => {
+  const dinner = day(WED, 'good', [{ from: '17:30', to: '20:00', what: 'Dinner at 8', tentative: false }]);
+  const c = T.showCost({ ...BROAD_70MM, calendar: 'hard' }, dinner, { start: '19:00' });
+  assert.strictEqual(c.fit, 'ideal');
+  assert.strictEqual(c.clash, 'Dinner at 8');
+});

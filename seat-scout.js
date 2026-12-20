@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.38';
+const VERSION = '1.39';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -115,25 +115,25 @@ const JUDGING = `How to judge:
 // How Claude turns a request into this search's tradeoffs: the saved
 // preferences are the user's ordinary week, the request says what's different.
 const PLANNING = `## Reading the request: hard limits, costs, priority
-Work like a thoughtful friend who knows the user's ordinary week and listens for what is different this time. Sort everything into three kinds:
-1. Hard limits (pass or fail): the format they require, seats together, no accessibility seats, calendar conflicts (calendar "hard"), times or rows they rule out in words, and starts no one would go to (about 1am to 8am) unless they ask for them. Keep this short: anything a person would trade for something better is a cost, not a limit.
-2. Costs: time of day, which day, distance from the screen, how convenient the theater is. Time is bands of listed start times with a fit: ideal, fine, stretch (they'd go, at a cost), onlyIfMuchBetter. A start time in no band is never read.
+Work like a smart friend who knows the user's ordinary week and listens for what is different this time. The user should never have to spell out what a sensible person would infer. Sort everything into three kinds:
+1. Hard limits (pass or fail), kept short: the format they require, seats together, no accessibility seats, times or rows they rule out in words, and the middle of the night (about 1am to 8:30am starts) unless they ask for it. Firm calendar clashes too, but only when calendar is "hard".
+2. Costs: time of day, which day, a calendar clash, distance from the screen, how convenient the theater is. Anything a person would trade for something better is a cost, not a limit: it lowers a showtime's rank, it doesn't hide it.
 3. Priority, what this search is mostly about:
    - seats: "best seats", "best anywhere", "check everything", or a premium format they'd plan around (70mm, IMAX). Time and day costs count half.
    - time: a set slot ("tonight", "after work", "before dinner", "Saturday afternoon"). Time and day costs count double: OK seats at the right time beat great seats at the wrong one.
    - balanced: everything else.
 
-The saved preferences describe the user's ordinary week. They are the starting point, not rules, even where they call something a hard limit: the workday, weekend mornings, the 11:30pm end, no late show straight from work and the front-30% rule all describe a normal week. Re-derive them from this request's situation:
-- Nothing said about time (an ordinary week): weekdays ideal 18:00-20:30, fine 16:30-18:00 and 20:30-21:15, stretch 16:00-16:30; weekends ideal 13:00-20:00, fine 12:00-13:00 and 20:00-21:00, stretch 21:00-22:00. Front rows: never.
-- Free ("on vacation", "off this week", "any time", "free all day"): weekdays look like weekends: ideal 11:00-21:00, fine 09:30-11:00 and 21:00-22:30, stretch 08:30-09:30 and 22:30-24:00, onlyIfMuchBetter 00:00-01:00.
-- Seats priority without saying they're free: wider but still human: weekends ideal 10:00-22:00, fine 09:00-10:00 and 22:00-23:30, stretch 23:30-24:00, onlyIfMuchBetter 00:00-01:00; weekday evenings as weekends, weekday daytime (09:00-16:00) a stretch (they could take time off for it).
-- Shorter films, a late-night person, or the preferences' Learned notes shift these; use judgment, and keep the end time in mind (start + ~25 min + runtime).
-- Their words always win: a time they rule out is never; a time they ask for is ideal; a row limit they give is exact (frontRowsOut).
+Flexibility is the key signal. "I'm flexible", "flexible on time", "any time", "whenever", "on vacation", "off this week", or simply a seats priority, all mean the same thing: they will rearrange their day for the right seats. Then:
+- calendar is "cost": a clash lowers the rank and is named, it never hides a showtime, and no day is skipped for the calendar;
+- weekday daytime is fine (they can take the time), and every start from 09:00 to 24:00 is in a band (ideal 10:00-22:00, fine 09:00-10:00 and 22:00-24:00), with 00:00-01:00 onlyIfMuchBetter;
+- the date range is as wide as AMC sells: with no dates named, every day from today up to 31 days out (good seats for a popular film are usually further out).
+Without a flexibility signal, start from the ordinary week in the preferences (they are the starting point, not rules, even where they say hard limit): weekdays ideal 18:00-20:30, fine 16:30-18:00 and 20:30-21:15, stretch 16:00-16:30; weekends ideal 13:00-20:00, fine 12:00-13:00 and 20:00-21:00, stretch 21:00-22:00; calendar "hard"; the next ~2 weeks.
+- Their words always win: a time they rule out goes in a band with fit "never"; a time they ask for is ideal; a row limit they give is exact (frontRowsOut). "Ignore my calendar" means calendar "cost" with no clashes at all.
 - Front rows (frontRows): never by default. stretch when seats are the priority and the format is scarce (a required 70mm or IMAX): they'd rather sit close than miss it, but close seats rank below any comparable seat further back. fine only when they say closer is fine or that they like sitting close.
-- Calendar: "hard" (default): a firm clash rules a showtime out; days the calendar fills are skipped. "cost" when they ask to check all or every showtime, or say they'd move plans for the right seats: then nothing is hidden for the calendar, every day in their range is listed, and a clash only lowers a showtime's rank and is named. Tentative ("?") events are always a cost, never a limit.
-- Days: with the calendar, each day's clashes are the ranges of listed start times that would overlap an event, travel included (start + ~25 min + runtime), each naming the event; fit rates the day: great (free, room on both sides), good, ok, tight (squeezed, early start next morning, after travel). Without the calendar, clashes are empty and days are rated by the request alone (soonest is good, holidays are busy).
-- depth: enough (default: stop once there are good options on 3 days), wide (seats priority or "best anywhere": read more and show every seat map ranked), all (they ask to check everything, to read what was skipped, or not to guess).
-- readBack: the 2-4 assumptions that most shape this search, in plain words, each with its reason, so they can correct you, e.g. "Any day 9am-midnight, never 1-8am: you're on vacation", "Front rows only if nothing else: 70mm is scarce".
+- Days: with the calendar, each day's clashes are the listed start times that would overlap an event, travel included (start + ~25 min + runtime), each naming the event; fit rates the day: great (free, room on both sides), good, ok, tight (squeezed, early next morning, after travel). Tentative ("?") events are always a cost, never a limit.
+- depth: enough (default: stop once there are good options on 3 days), wide (seats priority: read more and show every seat map ranked), all (they ask to check everything, to read what was skipped, or not to guess).
+- Before you answer, check the plan against the user's likely reaction: which showtimes will it hide (a weekday 11am? a Saturday 11pm? a whole day for a dinner? next month?) and would they say "why didn't you include that?" If so, it's a cost, not a limit: put it back.
+- readBack: the 2-4 assumptions that most shape this search, in plain words, each with its reason, so they can correct you, e.g. "Any day 9am-midnight, calendar only lowers rank: you're flexible", "Front rows only if nothing else: 70mm is scarce", "12/20 to 1/20: good seats are further out".
 - A follow-up keeps the earlier plan ("Planned before" in the conversation) except what the new message changes.`;
 
 // ---------- small helpers ----------
@@ -346,11 +346,17 @@ async function draw() {
 // Listings and seat maps are kept for a few hours, so later searches reuse them.
 const SESSION_HOURS = 4;
 const sessionPath = () => { const fm = FileManager.local(); return fm.joinPath(fm.documentsDirectory(), 'seat-scout-session.json'); };
+// The debug report: every message with what it was planned as (including how
+// the request was read) and what came back, then this run's steps.
+function debugReport() {
+  const turns = convo.map((t) => ({ user: t.user, plan: t.plan, answer: t.answer }));
+  return JSON.stringify({ ...report, turns }, null, 2);
+}
 function saveSession() {
   if (!convo.length) return;
   try {
     FileManager.local().writeString(sessionPath(), JSON.stringify({
-      savedAt: Date.now(), convo, cache, state,
+      savedAt: Date.now(), convo, cache, state, steps: report.steps.slice(-400),
       picks: picks.map((p) => ({ ...p, start: p.start.toISOString() })),
     }));
   } catch (e) { /* not worth stopping for */ }
@@ -384,7 +390,7 @@ screen.shouldAllowRequest = (req) => {
   const url = String(req.url || '');
   if (!url.startsWith('seatscout://')) return true;
   const [, action, idx] = url.replace('seatscout://', '/').split('/');
-  if (action === 'debug') { Pasteboard.copy(JSON.stringify(report, null, 2)); return false; }
+  if (action === 'debug') { Pasteboard.copy(debugReport()); return false; }
   if (action === 'reload') { search(); return false; }
   if (action === 'reset') { startOver(); return false; }
   if (action === 'ask') {
@@ -847,6 +853,10 @@ function timeFit(plan, day, start) {
     const from = mins(b.from), to = b.to === '24:00' ? 1440 : mins(b.to);
     if (from <= to ? m >= from && m < to : m >= from || m < to) return FIT_COST[b.fit] == null ? 'never' : b.fit;
   }
+  // A seats-first search is flexible by definition: a sensible hour the plan
+  // left out (9am to 1am) is a stretch, not hidden. Times the user ruled out
+  // are bands with fit "never", so they stay out.
+  if (plan.priority === 'seats' && (m >= 9 * 60 || m < 60)) return 'stretch';
   return 'never';
 }
 // Calendar clashes: a firm one rules the showtime out, unless the plan made the
@@ -860,7 +870,8 @@ function clashAt(day, start) {
 function showCost(plan, day, show, theaterIndex = 0) {
   let fit = timeFit(plan, day, show.start);
   const clash = clashAt(day, show.start);
-  const calendarIsCost = plan.calendar === 'cost' || plan.depth === 'all';
+  // Flexible searches never hide a showtime for the calendar: seats first, "check everything", or calendar "cost".
+  const calendarIsCost = plan.calendar === 'cost' || plan.depth === 'all' || plan.priority === 'seats';
   if (clash && !clash.tentative && !calendarIsCost) fit = 'never';
   const w = PRIORITY_WEIGHT[plan.priority] || 1;
   let cost = w * ((FIT_COST[fit] || 0) + (DAY_COST[day.fit] == null ? 0.05 : DAY_COST[day.fit]) + 0.02 * theaterIndex);
@@ -880,7 +891,7 @@ const TIME_BANDS = (description) => ({
     properties: {
       from: { type: 'string', description: 'Listed start, HH:MM 24h' },
       to: { type: 'string', description: 'HH:MM 24h, up to 24:00 (exclusive). Bands never wrap past midnight: split them.' },
-      fit: { type: 'string', enum: ['ideal', 'fine', 'stretch', 'onlyIfMuchBetter'] },
+      fit: { type: 'string', enum: ['ideal', 'fine', 'stretch', 'onlyIfMuchBetter', 'never'], description: 'never: a time the user ruled out in words.' },
     },
   },
 });
@@ -896,16 +907,16 @@ const PLAN_SCHEMA = {
     dolby: { type: 'string', enum: ['required', 'preferred', 'neutral'] },
     format: { type: 'string', description: 'Empty unless the user requires one projection format (hard). Then a short word from AMC\'s format labels, e.g. "70mm", "IMAX", "Laser", "Dolby". Only showtimes in that format are read.' },
     priority: { type: 'string', enum: ['seats', 'balanced', 'time'], description: 'What this search is mostly about: seats (time and day costs count half), time (they count double), or balanced.' },
-    calendar: { type: 'string', enum: ['hard', 'cost'], description: 'hard: a firm calendar clash rules a showtime out. cost: the user asked to see every showtime (or would move plans): clashes only lower the rank and are named. hard when the calendar is not connected.' },
-    weekdayTimes: TIME_BANDS('Start-time bands for Mon-Fri, for this search. Times in no band are never read.'),
-    weekendTimes: TIME_BANDS('Start-time bands for Sat-Sun, for this search. Times in no band are never read.'),
+    calendar: { type: 'string', enum: ['hard', 'cost'], description: 'hard: a firm calendar clash rules a showtime out. cost: the user is flexible, asked to see every showtime, or said to ignore the calendar: clashes only lower the rank and are named.' },
+    weekdayTimes: TIME_BANDS('Start-time bands for Mon-Fri, for this search. Times in no band are never read (with priority seats, times 09:00-01:00 in no band count as stretch).'),
+    weekendTimes: TIME_BANDS('Start-time bands for Sat-Sun, for this search. Times in no band are never read (with priority seats, times 09:00-01:00 in no band count as stretch).'),
     frontRows: { type: 'string', enum: ['never', 'stretch', 'fine'], description: 'Seats in the front 30% of rows: never (ordinary rule), stretch (allowed, ranked below comparable seats further back), fine (the user likes it closer).' },
     frontRowsOut: { type: 'integer', description: 'Front rows the user ruled out in words ("not the first two rows" = 2), always excluded. 0 if they said nothing.' },
     depth: { type: 'string', enum: ['enough', 'wide', 'all'], description: 'enough: stop at good options on 3 days. wide: read more, show every seat map ranked. all: read every showtime at a time they would go, no guessing.' },
     readBack: { type: 'array', items: { type: 'string' }, description: '2-4 assumptions that shape this search most, each with its reason, at most 14 words each, so the user can correct them.' },
     summary: { type: 'string', description: 'Two short sentences. First, how you read their timeframe as exact dates, with weekdays, and which of those days the calendar rules out and why. Then what you will check. E.g. "Next week = Mon 12/21 to Sun 12/27. Mon-Tue you\'re away, Wed you land at 3:48 with Dinner? at 7:30. Checking Dolby Wed 12/23 to Sun 12/27."' },
     days: {
-      type: 'array', description: 'Candidate days, best first (not date order), at most 5; with depth wide or all, every day in their range, up to 21. Include at least 3 days when the timeframe allows.',
+      type: 'array', description: 'Candidate days, best first (not date order), at most 5; with depth wide or all, every day in their range, up to 31. Include at least 3 days when the timeframe allows.',
       items: {
         type: 'object', additionalProperties: false,
         required: ['date', 'fit', 'clashes', 'theaters', 'why'],
@@ -1009,7 +1020,7 @@ async function run() {
       Object.assign(cache, saved.cache);
       Object.assign(state, saved.state);
       picks = (saved.picks || []).map((p) => ({ ...p, start: new Date(p.start) }));
-      report.turns = convo.map((t) => t.user);
+      report.steps = saved.steps || [];
       report.restored = true;
       noteAmcPages();
       await draw();
@@ -1255,10 +1266,11 @@ async function search() {
       await step('Working out when you could go… (up to a minute)');
       cache.plan = await raced(`plan${convo.length}`, () => twice(() => askClaude(key, system,
         `${asked}\n\nTheaters:\n${theaterList}\n\nCalendar, next ${LOOKAHEAD_DAYS} days:\n${calendarOn ? calendar || '(no events)' : '(not connected)'}\n\n${PLANNING}\n\nPlan this search: which days, the start times they'd go to and how much each costs, the front-row rule, the priority and the depth. The user often abbreviates or misstates titles: give the official title as AMC would list it, plus aliases. If the user named one specific day, plan just that day. With no date named, look from today through the next couple of weeks. Skip days the calendar rules out, unless the calendar is a cost. If a format is required, set "format" and only list theaters that have shown it (when known). Seat Scout skips seat maps for showtimes AMC marks Sold Out, reads "Almost Full" ones later than the rest, and reads the most promising showtimes first (good seats at low cost), stopping when the depth is met; it reports exactly what it didn't read. Don't promise anything beyond that.`,
-        PLAN_SCHEMA, 'medium')));
+        PLAN_SCHEMA, 'high')));
     }
     const plan = cache.plan;
     report.plan = plan;
+    turn.plan = plan;
     live();
     if (plan.askUser) {
       turn.answer = { headline: plan.askUser };
@@ -1356,7 +1368,7 @@ async function search() {
       if (m >= 22 * 60 || m < 4 * 60) v += 1.5;        // late shows
       if (friSat && m >= 17 * 60 && m < 22 * 60) v -= 2; // Friday/Saturday evening
       if (dow === 0 && m >= 12 * 60 && m < 19 * 60) v -= 1;
-      v += Math.min(21, Math.max(0, (dt.getTime() - todayMs) / 86400000)) / 7; // up to +3 further out
+      v += Math.min(28, Math.max(0, (dt.getTime() - todayMs) / 86400000)) / 7; // up to +4 further out
       if (HOLIDAYS.test(c.day)) v -= 1.5;
       // Learned: how open the same room (same seat count, same theater) was.
       // Same room ~ same theater and same format (a 70mm show is always in the 70mm room).
@@ -1531,7 +1543,7 @@ async function search() {
     const notReadList = unopened.filter((u) => / \(not read:/.test(u));
     const notRead = notReadList.length, skippedFull = unopened.length - notRead;
     const complete = !notRead && !notChecked.length;
-    const coverageLine = `Read ${scanned.length} of ${scanned.length + unopened.length} matching showtimes${skippedFull ? ` (${skippedFull} skipped: AMC marks them sold out)` : ''}${notChecked.length ? `; ${notChecked.length} planned day${notChecked.length === 1 ? '' : 's'} not checked (${notChecked.map((d) => d.slice(5).replace('-', '/')).join(', ')})` : ''}${scanned.length && complete && !skippedFull ? ': all of them' : ''}.${outsideTimes ? ` ${outsideTimes} more at hours this search rules out${plan.calendar === 'cost' || depth === 'all' ? '' : ' or that clash with your calendar'}.` : ''}`;
+    const coverageLine = `Read ${scanned.length} of ${scanned.length + unopened.length} matching showtimes${skippedFull ? ` (${skippedFull} skipped: AMC marks them sold out)` : ''}${notChecked.length ? `; ${notChecked.length} planned day${notChecked.length === 1 ? '' : 's'} not checked (${notChecked.map((d) => d.slice(5).replace('-', '/')).join(', ')})` : ''}${scanned.length && complete && !skippedFull ? ': all of them' : ''}.${outsideTimes ? ` ${outsideTimes} more at hours this search rules out${plan.calendar === 'cost' || depth === 'all' || plan.priority === 'seats' ? '' : ' or that clash with your calendar'}.` : ''}`;
 
     await step(`Read ${mapsOpened} seat map${mapsOpened === 1 ? '' : 's'}. Choosing…`);
     if (!cache.answer) {
@@ -1601,7 +1613,7 @@ async function search() {
       debug: true, done: true, reload: true,
     });
     await draw();
-    Pasteboard.copy(JSON.stringify(report, null, 2));
+    Pasteboard.copy(debugReport());
   }
 }
 
