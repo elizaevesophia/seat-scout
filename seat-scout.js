@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.43';
+const VERSION = '1.44';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -231,51 +231,69 @@ async function loadPreferences() {
 
 // ---------- the screen you see ----------
 const SCREEN_HTML = `<!doctype html><html><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark">
 <style>
-body{font:17px/1.45 -apple-system,system-ui,sans-serif;margin:0;background:#fff;color:#10201b}
-header{background:#00463c;color:#fff;padding:22px 18px 18px}
-h1{margin:0;font-size:30px;line-height:1.05}
-#sub{color:#e6f5c8;margin-top:6px;font-size:15px}
-main{padding:16px 16px 110px}
-.past{border-left:3px solid #00463c;padding:2px 0 2px 10px;margin:0 0 12px;font-size:15px}
-.past .u{font-weight:600}.past .a{color:#4d5d58}
-form{position:fixed;left:0;right:0;bottom:0;display:flex;gap:8px;padding:10px 12px calc(10px + env(safe-area-inset-bottom));background:#fff;border-top:1px solid #d5dedb}
-form input{flex:1;font:17px -apple-system,system-ui,sans-serif;padding:11px 12px;border-radius:10px;border:1px solid #b8c6c1;background:#fff;color:inherit;min-width:0}
-form button{font:600 16px -apple-system,system-ui,sans-serif;padding:0 16px;border:0;border-radius:10px;background:#00463c;color:#fff}
-.head{font-weight:700;font-size:19px;margin:4px 0 14px}
-.card{background:#f2f5f3;border-radius:14px;padding:14px;margin:0 0 12px}
-.top{display:flex;align-items:center;justify-content:space-between;gap:8px}
-.t{font-weight:700;font-size:18px}.w{margin-top:2px;font-weight:600;color:#00463c}
-.d{margin-top:8px}.f{margin-top:4px;color:#4d5d58;font-size:15px}
-.hd{display:flex;gap:14px;align-items:center}
-.g{display:inline-flex;align-items:center;gap:6px;font-size:14px;font-weight:700;padding:3px 10px 3px 8px;border-radius:99px;margin-right:8px}
-.g i{width:9px;height:9px;border-radius:50%}
-.gGreat{background:#dff3e6;color:#13693a}.gGreat i{background:#1f9d55}
-.gGood{background:#fbf0cc;color:#7a5a00}.gGood i{background:#d9a514}
-.gPoor{background:#fbe0dc;color:#9b2c1d}.gPoor i{background:#d64532}
-.sl{margin-top:8px;display:flex;align-items:center;font-weight:600}
-.seatmap{flex:none;display:grid;grid-template-columns:repeat(7,6px);gap:2px;padding:12px 7px 7px;border-radius:9px;background:#e3e9e6;position:relative}
-.seatmap:before{content:'';position:absolute;left:8px;right:8px;top:4px;height:3px;border-radius:2px;background:#8b9a95}
-.seatmap b{height:5px;border-radius:1.5px;background:#b9c5c1}.seatmap b.front{opacity:.35}
-.seatmap b.cGreat{background:#1f9d55}.seatmap b.cGood{background:#d9a514}.seatmap b.cPoor{background:#d64532}
-a.cal{flex:none;width:52px;padding:12px 0;font-size:18px}
-a.sh{flex:none;padding:12px 14px}
-.chk{margin:0 0 12px;padding-left:20px;color:#4d5d58;font-size:15px}.chk li{margin:2px 0}
-.rk{margin:0 0 14px}.rk a,.rk div{display:block;padding:9px 0;border-bottom:1px solid rgba(128,128,128,.25);color:inherit;text-decoration:none;font-size:15px}
-.alts{display:flex;flex-wrap:wrap;gap:8px;margin:4px 0 16px}.alts a{padding:9px 14px;border-radius:99px;border:1px solid #00463c;color:#00463c;text-decoration:none;font-weight:600;font-size:15px}
-.warn{margin-top:6px;font-size:15px;color:#8a4b00}
-.done a.dbg{background:none;color:#7b8a85;font-size:13px;font-weight:400;text-decoration:underline;padding:4px 0}
-.note{color:#4d5d58;font-size:15px;margin:6px 0 16px}
-.row{display:flex;gap:8px;margin-top:12px}
-a.b{flex:1;display:block;text-align:center;padding:12px;border-radius:10px;background:#00463c;color:#fff;text-decoration:none;font-weight:600}
-a.b.alt{background:transparent;color:inherit;border:1px solid currentColor}
-a.b.reload{margin:0 0 16px}
-.log div{color:#4d5d58;font-size:15px;padding:3px 0}
-.log div:last-child{color:inherit;font-weight:600}
-.done .log div:last-child{color:#4d5d58;font-weight:400}
-@media(prefers-color-scheme:dark){body{background:#0d1512;color:#e9f2ee}.card{background:#16211d}.seatmap{background:#22302b}.seatmap b{background:#3c4c46}.chk{color:#a9bab4}.alts a{border-color:#7fd1b9;color:#7fd1b9}.w{color:#7fd1b9}.warn{color:#f0b35a}.f,.note,.log div,.past .a{color:#a9bab4}form{background:#0d1512;border-color:#24332e}form input{background:#16211d;border-color:#33463f}}
-</style></head><body><header><h1>Seat Scout</h1><div id="sub"></div></header><main id="m"></main>
+:root{--bg:#0a0a0a;--card:#161616;--line:#2a2a2a;--text:#f5f5f5;--muted:#a3a3a3;--red:#e1252f;--redText:#ff5a60;--amber:#f0b35a}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{font:17px/1.45 -apple-system,system-ui,sans-serif;margin:0;background:var(--bg);color:var(--text)}
+header{position:sticky;top:0;z-index:2;background:var(--bg);padding:calc(14px + env(safe-area-inset-top)) 18px 12px;border-bottom:1px solid var(--line)}
+.brand{font-weight:900;font-size:15px;letter-spacing:.14em;text-transform:uppercase;display:flex;align-items:center;gap:8px}
+.brand i{width:10px;height:10px;background:var(--red);border-radius:2px;transform:rotate(45deg)}
+#sub{color:var(--muted);margin-top:3px;font-size:14px;line-height:1.3}
+#bar{position:absolute;left:0;right:0;bottom:-1px;height:2px;overflow:hidden;display:none}
+#bar:after{content:'';position:absolute;top:0;bottom:0;width:35%;background:var(--red);animation:slide 1.4s ease-in-out infinite}
+@keyframes slide{from{left:-35%}to{left:100%}}
+.working #bar{display:block}
+main{padding:18px 16px calc(96px + env(safe-area-inset-bottom))}
+.past{border-left:3px solid var(--red);padding:1px 0 1px 11px;margin:0 0 14px;font-size:15px}
+.past .u{font-weight:650}.past .a{color:var(--muted);margin-top:2px}
+.head{font-weight:850;font-size:26px;line-height:1.12;letter-spacing:-.01em;margin:6px 0 8px}
+.note{color:var(--muted);font-size:15px;margin:0 0 16px}
+.label{font-size:12px;font-weight:800;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);margin:22px 0 8px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;margin:0 0 12px}
+.card.top{border-color:rgba(225,37,47,.55)}
+.tag{display:inline-block;font-size:11px;font-weight:800;letter-spacing:.12em;text-transform:uppercase;color:var(--redText);margin-bottom:6px}
+.r1{display:flex;justify-content:space-between;gap:12px;align-items:flex-start}
+.when{font-weight:800;font-size:20px;line-height:1.2}
+.where{color:var(--muted);font-size:15px;margin-top:2px}
+.seatmap{flex:none;display:grid;grid-template-columns:repeat(9,7px);gap:3px;padding:14px 8px 8px;border-radius:10px;background:#0e0e0e;border:1px solid var(--line);position:relative}
+.seatmap:before{content:'';position:absolute;left:10px;right:10px;top:5px;height:3px;border-radius:3px;background:#e8e8e8;box-shadow:0 2px 8px rgba(255,255,255,.25)}
+.seatmap b{height:6px;border-radius:2px;background:#3a3a3a}.seatmap b.front{opacity:.4}
+.seatmap b.me{background:var(--red);box-shadow:0 0 6px var(--red)}
+.sl{display:flex;align-items:center;gap:10px;margin-top:14px;font-weight:700;font-size:17px}
+.grade{display:inline-flex;align-items:center;gap:7px;font-size:14px;font-weight:800;letter-spacing:.02em}
+.pips{display:inline-flex;gap:3px}.pips i{width:14px;height:6px;border-radius:2px;background:#3a3a3a}
+.gGreat .pips i{background:var(--red)}
+.gGood .pips i:nth-child(-n+2){background:var(--red)}
+.gPoor .pips i:first-child{background:#8a8a8a}.gPoor{color:var(--muted)}
+.meta{color:var(--muted);font-size:15px;margin-top:6px}
+.warn{margin-top:6px;font-size:15px;color:var(--amber)}
+.acts{display:grid;grid-template-columns:1.2fr 1fr .9fr;gap:8px;margin-top:14px}
+a.btn{display:flex;align-items:center;justify-content:center;min-height:46px;padding:0 8px;white-space:nowrap;border-radius:12px;text-decoration:none;font-weight:700;font-size:16px;color:var(--text);border:1px solid #3a3a3a;background:transparent}
+a.btn.primary{background:var(--red);border-color:var(--red);color:#fff}
+a.btn.done{color:var(--muted)}
+.box{border:1px solid var(--line);border-radius:14px;padding:10px 14px;margin:0 0 12px}
+.box ul{margin:0;padding-left:18px;color:var(--muted);font-size:15px}.box li{margin:3px 0}
+.rk a,.rk div.x{display:flex;align-items:center;gap:12px;padding:11px 2px;border-bottom:1px solid var(--line);color:inherit;text-decoration:none}
+.rk .w{flex:1;min-width:0}.rk .t{font-weight:700;font-size:15px}.rk .s{color:var(--muted);font-size:14px;margin-top:1px}
+.rk .go{color:var(--muted);font-size:20px;line-height:1}
+.rk .pips{flex:none;width:48px}
+.alts{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 6px}
+.alts a{padding:10px 15px;border-radius:99px;border:1px solid var(--red);color:var(--text);text-decoration:none;font-weight:650;font-size:15px}
+.chk{margin:0;padding-left:18px;color:var(--muted);font-size:14px}.chk li{margin:3px 0}
+.log div{color:var(--muted);font-size:15px;padding:4px 0 4px 18px;position:relative}
+.log div:before{content:'';position:absolute;left:3px;top:12px;width:6px;height:6px;border-radius:50%;background:#4a4a4a}
+.working .log div:last-child{color:var(--text);font-weight:650}
+.working .log div:last-child:before{background:var(--red);animation:pulse 1s ease-in-out infinite alternate}
+@keyframes pulse{from{opacity:.35}to{opacity:1}}
+.links{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:22px}
+.links a{color:var(--muted);font-size:14px;text-decoration:underline;text-underline-offset:3px}
+form{position:fixed;left:0;right:0;bottom:0;display:flex;gap:8px;padding:10px 12px calc(10px + env(safe-area-inset-bottom));background:rgba(10,10,10,.94);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);border-top:1px solid var(--line)}
+form input{flex:1;font:17px -apple-system,system-ui,sans-serif;padding:12px 14px;border-radius:12px;border:1px solid #3a3a3a;background:#141414;color:var(--text);min-width:0}
+form input:focus{outline:none;border-color:var(--red)}
+form button{font:700 16px -apple-system,system-ui,sans-serif;padding:0 18px;border:0;border-radius:12px;background:var(--red);color:#fff}
+</style></head><body><header><div class="brand"><i></i>Seat Scout</div><div id="sub"></div><div id="bar"></div></header><main id="m"></main>
 <form id="f"><input id="q" autocomplete="off" enterkeyhint="send" placeholder="What do you want to see?"><button>Send</button></form>
 <script>
 document.getElementById('f').addEventListener('submit',function(e){
@@ -287,61 +305,82 @@ document.getElementById('f').addEventListener('submit',function(e){
 });
 function el(tag, cls, text){var e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e;}
 function btn(cls, text, href){var a=el('a',cls,text);a.href=href;return a;}
+function pips(g){var p=el('span','pips');for(var i=0;i<3;i++)p.appendChild(el('i'));var w=el('span','grade g'+g);w.appendChild(p);return w;}
+function label(m,t){m.appendChild(el('div','label',t));}
 function render(s){
   document.getElementById('sub').textContent=s.sub||'';
   var m=document.getElementById('m');m.innerHTML='';
-  document.body.className=s.done?'done':'';
-  document.getElementById('q').placeholder=s.placeholder||'Reply, e.g. \\u201cwhat about Saturday?\\u201d';
+  document.body.className=!s.done&&(s.you||(s.log&&s.log.length))?'working':'done';
+  document.getElementById('q').placeholder=s.placeholder||'Reply, e.g. “what about Saturday?”';
   (s.past||[]).forEach(function(p){
     var d=el('div','past');d.appendChild(el('div','u',p.user));if(p.answer)d.appendChild(el('div','a',p.answer));m.appendChild(d);
   });
   if(s.you)m.appendChild(el('div','past',null)).appendChild(el('div','u',s.you));
   if(s.headline)m.appendChild(el('div','head',s.headline));
+  if(s.note)m.appendChild(el('div','note',s.note));
   (s.options||[]).forEach(function(o,i){
     var v=o.view||{}, k=v.grade||'';
-    var c=el('div','card'), hd=el('div','hd');
+    var c=el('div','card'+(i===0&&(s.options.length>1)?' top':''));
+    if(i===0&&s.options.length>1)c.appendChild(el('div','tag','Top pick'));
+    var r1=el('div','r1'), tx=el('div');
+    tx.appendChild(el('div','when',o.day+' · '+o.time));
+    tx.appendChild(el('div','where',o.theater+(o.format?' · '+o.format:'')));
+    r1.appendChild(tx);
     if(v.pos){
-      // The seat map in miniature: screen on top, faded front rows you never
-      // sit in, and your seats lit up in the grade's color.
+      // The room in miniature: screen on top, the front rows faded, your seat lit.
       var g=el('div','seatmap'), rr=Math.max(0,Math.min(5,Math.round(v.pos[0]*5))), n=Math.min(3,v.n||1);
-      var c0=Math.max(0,Math.min(7-n,Math.round((Math.max(-1,Math.min(1,v.pos[1]))+1)*3)-Math.floor((n-1)/2)));
-      for(var y=0;y<6;y++)for(var x=0;x<7;x++){
-        var b=el('b',y<2?'front':'');
-        if(y===rr&&x>=c0&&x<c0+n)b.className='c'+k;
-        g.appendChild(b);
-      }
-      hd.appendChild(g);
+      var c0=Math.max(0,Math.min(9-n,Math.round((Math.max(-1,Math.min(1,v.pos[1]))+1)*4)-Math.floor((n-1)/2)));
+      for(var y=0;y<6;y++)for(var x=0;x<9;x++){var b=el('b',y<2?'front':'');if(y===rr&&x>=c0&&x<c0+n)b.className='me';g.appendChild(b);}
+      r1.appendChild(g);
     }
-    var tx=el('div');
-    tx.appendChild(el('div','t',o.day+' \\u00b7 '+o.time));
-    tx.appendChild(el('div','w',o.theater+(o.format?' \\u00b7 '+o.format:'')));
-    hd.appendChild(tx);c.appendChild(hd);
+    c.appendChild(r1);
     var sl=el('div','sl');
-    if(k){var pill=el('span','g g'+k);pill.appendChild(el('i'));pill.appendChild(document.createTextNode(k));sl.appendChild(pill);}
-    sl.appendChild(document.createTextNode(o.seats));
+    if(k){var gr=pips(k);gr.appendChild(document.createTextNode(k));sl.appendChild(gr);}
+    sl.appendChild(el('span',null,o.seats));
     c.appendChild(sl);
-    c.appendChild(el('div','f','Out '+o.out+(o.fit?' \\u00b7 '+o.fit:'')));
-    if(o.headsUp)c.appendChild(el('div','warn','\\u26a0\\ufe0e '+o.headsUp));
-    var r=el('div','row');
-    r.appendChild(btn('b','Reserve','seatscout://reserve/'+i));
-    r.appendChild(btn('b alt cal',o.added?'\\u2713':'\\ud83d\\udcc5','seatscout://add/'+i));
-    r.appendChild(btn('b alt sh','Share','seatscout://share/'+i));
-    c.appendChild(r);m.appendChild(c);
+    c.appendChild(el('div','meta','Out '+o.out+(o.fit?' · '+o.fit:'')));
+    if(o.headsUp)c.appendChild(el('div','warn','⚠︎ '+o.headsUp));
+    var a=el('div','acts');
+    a.appendChild(btn('btn primary','Reserve','seatscout://reserve/'+i));
+    a.appendChild(btn('btn'+(o.added?' done':''),o.added?'✓ Added':'+ Calendar','seatscout://add/'+i));
+    a.appendChild(btn('btn','Share','seatscout://share/'+i));
+    c.appendChild(a);m.appendChild(c);
   });
-  if(s.readBack&&s.readBack.length){var rb=el('ul','chk');s.readBack.forEach(function(x){rb.appendChild(el('li',null,x));});m.appendChild(el('div','f','How I read it (reply to change any of this):'));m.appendChild(rb);}
-  if(s.ranked&&s.ranked.length){m.appendChild(el('div','f','Seat maps read, best for you first (tap to reserve):'));var rl=el('div','rk');s.ranked.forEach(function(x){rl.appendChild(x.i!=null?btn('',x.t,'seatscout://reserve/'+x.i):el('div',null,x.t));});m.appendChild(rl);}
-  if(s.checked&&s.checked.length){var ul=el('ul','chk');s.checked.forEach(function(x){ul.appendChild(el('li',null,x));});m.appendChild(el('div','f','Checked:'));m.appendChild(ul);}
-  if(s.note)m.appendChild(el('div','note',s.note));
   if(s.alternatives&&s.alternatives.length){
-    m.appendChild(el('div','f',s.altLabel||(s.options&&s.options.length?'Or try:':'Try instead:')));
+    label(m,s.altLabel||(s.options&&s.options.length?'Or try':'Try instead'));
     var al=el('div','alts');
-    s.alternatives.forEach(function(a){al.appendChild(btn('',a.label,'seatscout://ask/'+encodeURIComponent(a.ask)));});
+    s.alternatives.forEach(function(x){al.appendChild(btn('',x.label,'seatscout://ask/'+encodeURIComponent(x.ask)));});
     m.appendChild(al);
   }
-  if(s.reload)m.appendChild(btn('b reload','\\u21bb Reload','seatscout://reload'));
+  if(s.examples&&s.examples.length){
+    label(m,'For example');
+    var ex=el('div','alts');
+    s.examples.forEach(function(x){ex.appendChild(btn('',x,'seatscout://ask/'+encodeURIComponent(x)));});
+    m.appendChild(ex);
+  }
+  if(s.readBack&&s.readBack.length){
+    label(m,'How I read it · reply to change');
+    var bx=el('div','box'),rb=el('ul');s.readBack.forEach(function(x){rb.appendChild(el('li',null,x));});bx.appendChild(rb);m.appendChild(bx);
+  }
+  if(s.ranked&&s.ranked.length){
+    label(m,'Every seat map read · best for you first');
+    var rl=el('div','rk');
+    s.ranked.forEach(function(x){
+      var row=x.i!=null?btn('',null,'seatscout://reserve/'+x.i):el('div','x');
+      row.appendChild(x.g?pips(x.g):el('span','pips'));
+      var w=el('div','w');w.appendChild(el('div','t',x.when||x.t));if(x.sub)w.appendChild(el('div','s',(x.g?x.g+' · ':'')+x.sub));row.appendChild(w);
+      if(x.i!=null)row.appendChild(el('span','go','›'));
+      rl.appendChild(row);
+    });
+    m.appendChild(rl);
+  }
+  if(s.checked&&s.checked.length){label(m,'Checked');var ul=el('ul','chk');s.checked.forEach(function(x){ul.appendChild(el('li',null,x));});m.appendChild(ul);}
   if(s.log&&s.log.length){var l=el('div','log');s.log.forEach(function(x){l.appendChild(el('div',null,x));});m.appendChild(l);}
-  if(s.startOver&&s.done)m.appendChild(btn('b alt dbg','Start over with a new movie','seatscout://reset'));
-  if(s.debug)m.appendChild(btn('b alt dbg','Copy debug report','seatscout://debug'));
+  var ln=el('div','links');
+  if(s.reload)ln.appendChild(btn('',s.done?'↻ Run this search again':'Stuck? Reload','seatscout://reload'));
+  if(s.startOver&&s.done)ln.appendChild(btn('','Start over with a new movie','seatscout://reset'));
+  if(s.debug)ln.appendChild(btn('','Copy debug report','seatscout://debug'));
+  if(ln.childNodes.length)m.appendChild(ln);
 }
 ${END_SCRIPT}</body></html>`;
 
@@ -1185,7 +1224,8 @@ function showWelcome() {
   Object.assign(state, {
     headline: 'What do you want to see?',
     note: 'Add who and when if it matters, e.g. “Wicked with 2 friends this weekend”. Rough titles are fine.',
-    placeholder: 'Movie, who, when…', debug: false, options: [], checked: [], alternatives: [],
+    placeholder: 'Movie, who, when…', debug: false, options: [], checked: [], alternatives: [], ranked: [], readBack: [],
+    examples: ['Dune in 70mm, best seats, I’m flexible', 'Wicked with 2 friends Saturday night', 'Something in IMAX after work this week'],
     past: [], you: '', log: [], sub: '', done: false, reload: false, startOver: false,
   });
   if (!useCalendar()) {
@@ -1271,7 +1311,7 @@ async function search() {
   const asked = conversationSoFar();
   // A reload redoes this message's search: count its thoroughness afresh.
   turn.coverage = { ...ZERO_COVERAGE };
-  Object.assign(state, { headline: '', note: '', options: [], ranked: [], readBack: [], checked: [], alternatives: [], altLabel: '', log: [], done: false, reload: true, debug: true });
+  Object.assign(state, { headline: '', note: '', options: [], ranked: [], readBack: [], examples: [], checked: [], alternatives: [], altLabel: '', log: [], done: false, reload: true, debug: true });
   picks = [];
   await draw();
 
@@ -1635,10 +1675,11 @@ async function search() {
       all.sort((p, q) => (q.b ? q.x.value : -9) - (p.b ? p.x.value : -9));
       state.ranked = all.map(({ x, b }) => {
         const when = `${x.day.replace(/ \(.*\)$/, '')} ${x.listedStart}${x.formats && x.formats.length ? ` ${x.formats.join('/')}` : ''}`;
-        if (!b) return { t: `${when}: ${x.seats && x.seats.grade ? x.seats.grade : 'seats not read'}` };
+        if (!b) { const why = x.seats && x.seats.grade ? x.seats.grade : 'seats not read'; return { t: `${when}: ${why}`, when, sub: why }; }
         picks.push({ ...x._pick, seats: b.ids });
         const costs = [x.clash ? `clashes with ${x.clash}` : '', FIT_WORDS[x.timeFit], x.dayFit === 'tight' ? 'tight day' : '', b.front ? 'front rows' : ''].filter(Boolean);
-        return { t: `${b.grade} · ${when} · ${b.seats} (${b.back} back)${costs.length ? ` · ${costs.join(', ')}` : ''}`, i: picks.length - 1 };
+        return { t: `${b.grade} · ${when} · ${b.seats} (${b.back} back)${costs.length ? ` · ${costs.join(', ')}` : ''}`, i: picks.length - 1,
+          g: b.grade, when, sub: `${b.seats.replace(/, seats? /, ' ')} · ${b.back} back${costs.length ? ` · ${costs.join(', ')}` : ''}` };
       });
     }
     turn.answer = { headline: answer.headline, note: answer.note, options: state.options.map(optText),
