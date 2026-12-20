@@ -26,6 +26,12 @@ AMC's seat page with the seats selected, and you tap Continue yourself.
 Then type something like “Wicked with Sam this weekend”. Keep Scriptable open
 while it works (about a minute).
 
+**To watch:** save movies for later by typing “add Dune to my list”, or tap
+**+ To watch** on any search. They show on the start screen; tap one to find
+seats. Whenever Seat Scout reads AMC's listings it notes which saved movies are
+playing, and where. The list is kept in Files › iCloud Drive › Scriptable ›
+“Seat Scout watchlist.json”.
+
 The loader downloads the latest `seat-scout.js` from this repository each time
 it opens, so you get updates without re-pasting. It keeps the last copy for
 when you have no signal.

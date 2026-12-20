@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.50';
+const VERSION = '1.52';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -229,6 +229,101 @@ async function loadPreferences() {
   return DEFAULT_PREFERENCES;
 }
 
+// ---------- to watch ----------
+// Movies you want to see, kept in iCloud (Files › iCloud Drive › Scriptable ›
+// "Seat Scout watchlist.json") so the list survives reinstalls and syncs.
+// Every AMC listing page Seat Scout reads lists every movie at that theater,
+// so it notes for free which saved movies are playing, and where.
+// ---- watch begin (pure: tested by test/watchlist.test.js) ----
+const watchNorm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+// "add Dune to my list", "save Wicked for later", "to watch: Nosferatu",
+// "remove Dune from my list". Anything else is a normal search.
+function watchCommand(text) {
+  const t = String(text || '').trim();
+  const LIST = '(?:my\\s+|the\\s+)?(?:to[-\\s]?(?:be[-\\s]?)?watch(?:ed)?(?:\\s+list)?|watch\\s*list|watchlist|list|queue)';
+  let m = new RegExp(`^(?:please\\s+)?(?:add|save|put|remember|keep)\\s+(.+?)\\s+(?:to|on|in|onto)\\s+${LIST}\\s*[.!]?$`, 'i').exec(t)
+    || /^(?:please\s+)?(?:save|remember|add)\s+(.+?)\s+for\s+later\s*[.!]?$/i.exec(t)
+    || /^(?:to[-\s]?watch|watch\s+later|want\s+to\s+see|wanna\s+see)\s*[:\-–]\s*(.+)$/i.exec(t);
+  if (m) return { action: 'add', title: m[1].replace(/^["“']|["”']$/g, '').trim() };
+  m = new RegExp(`^(?:please\\s+)?(?:remove|delete|drop|take)\\s+(.+?)\\s+(?:off|from)\\s+${LIST}\\s*[.!]?$`, 'i').exec(t);
+  if (m) return { action: 'remove', title: m[1].replace(/^["“']|["”']$/g, '').trim() };
+  return null;
+}
+// Whole-word match either way round: "dune" finds "Dune: Part Three", and a
+// saved "Dune: Part Three" finds AMC's "Dune: Part Three (70mm)".
+function sameMovie(a, b) {
+  const x = ` ${watchNorm(a)} `, y = ` ${watchNorm(b)} `;
+  return x.trim().length >= 3 && y.trim().length >= 3 && (x.includes(y) || y.includes(x));
+}
+function watchFind(list, title) { return list.findIndex((w) => sameMovie(w.title, title)); }
+function watchAdd(list, title, now = Date.now()) {
+  const t = String(title || '').trim();
+  if (!t) return list;
+  const i = watchFind(list, t);
+  if (i >= 0) {
+    // Keep one entry; prefer AMC's longer official title when we learn it.
+    if (t.length > list[i].title.length) list[i] = { ...list[i], title: t };
+    return list;
+  }
+  return [...list, { title: t, added: now }];
+}
+function watchRemove(list, title) { const i = watchFind(list, title); return i < 0 ? list : list.filter((_, k) => k !== i); }
+// Listings read for any search: note which saved movies AMC is showing.
+// day = YYYY-MM-DD, theater = display name, movies = titles on that page.
+function watchNoteListings(list, movies, day, theater, now = Date.now()) {
+  let changed = false;
+  const out = list.map((w) => {
+    const hit = (movies || []).find((m) => sameMovie(w.title, m));
+    if (!hit) return w;
+    const p = w.playing;
+    // Keep the soonest day seen; refresh it once it's in the past.
+    const today = new Date(now); const todayYmd = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+    if (p && p.day >= todayYmd && p.day <= day) return w;
+    changed = true;
+    return { ...w, title: hit.length > w.title.length && sameMovie(w.title, hit) ? hit : w.title, playing: { day, theater, at: now } };
+  });
+  return changed ? out : list;
+}
+// One line under each saved movie on the start screen.
+function watchLine(w, now = Date.now()) {
+  if (w.booked) return `On your calendar ${w.booked}`;
+  if (w.playing && now - w.playing.at < 14 * 86400000) {
+    const [, mo, d] = w.playing.day.split('-').map(Number);
+    return `Playing: seen ${mo}/${d} at ${w.playing.theater.replace(/^AMC /, '')}`;
+  }
+  return 'Tap to find seats';
+}
+// ---- watch end ----
+const watchPath = (fm) => fm.joinPath(fm.documentsDirectory(), 'Seat Scout watchlist.json');
+function watchStore() { try { return FileManager.iCloud(); } catch (e) { return FileManager.local(); } }
+let watchCache = null;
+function loadWatch() {
+  if (watchCache) return watchCache;
+  watchCache = [];
+  for (const fm of [watchStore(), FileManager.local()]) {
+    try {
+      const p = watchPath(fm);
+      if (!fm.fileExists(p)) continue;
+      const got = JSON.parse(fm.readString(p));
+      if (Array.isArray(got)) { watchCache = got; break; }
+    } catch (e) { /* not downloaded yet or unreadable: try the next */ }
+  }
+  return watchCache;
+}
+async function loadWatchFresh() {
+  watchCache = null;
+  try { const fm = watchStore(); const p = watchPath(fm); if (fm.fileExists(p)) await fm.downloadFileFromiCloud(p); } catch (e) { /* local only */ }
+  return loadWatch();
+}
+function saveWatch(list) {
+  watchCache = list;
+  try { watchStore().writeString(watchPath(watchStore()), JSON.stringify(list, null, 2)); } catch (e) {
+    try { FileManager.local().writeString(watchPath(FileManager.local()), JSON.stringify(list, null, 2)); } catch (e2) { report.watchError = String(e2); }
+  }
+}
+// What the start screen shows.
+function watchView() { return loadWatch().map((w) => ({ title: w.title, sub: watchLine(w) })); }
+
 // ---------- the screen you see ----------
 const SCREEN_HTML = `<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
@@ -287,6 +382,10 @@ a.btn.sel{border-color:var(--red);color:var(--redText)}
 .rk .pips{flex:none;width:48px}
 .alts{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 6px}
 .alts a{padding:10px 15px;border-radius:99px;border:1px solid var(--red);color:var(--text);text-decoration:none;font-weight:650;font-size:15px}
+.wl a.rm{color:var(--muted);font-size:15px;padding:6px 4px 6px 12px;border:0;flex:none}
+.wl .hint{color:var(--muted);font-size:14px;padding:4px 2px}
+.wbtn{display:inline-block;margin:0 0 14px;padding:8px 14px;border-radius:99px;border:1px solid #3a3a3a;color:var(--text);text-decoration:none;font-weight:650;font-size:15px}
+.wbtn.on{border-color:var(--red);color:var(--redText)}
 .chk{margin:0;padding-left:18px;color:var(--muted);font-size:14px}.chk li{margin:3px 0}
 .log div{color:var(--muted);font-size:15px;padding:4px 0 4px 18px;position:relative}
 .log div:before{content:'';position:absolute;left:3px;top:12px;width:6px;height:6px;border-radius:50%;background:#4a4a4a}
@@ -324,6 +423,7 @@ function render(s){
   if(s.you)m.appendChild(el('div','past',null)).appendChild(el('div','u',s.you));
   if(s.headline)m.appendChild(el('div','head',s.headline));
   if(s.note)m.appendChild(el('div','note',s.note));
+  if(s.watchMovie)m.appendChild(btn('wbtn'+(s.watchOn?' on':''),s.watchOn?'✓ On your to-watch list':'+ To watch: '+s.watchMovie,'seatscout://watchtoggle'));
   (s.options||[]).forEach(function(o,i){
     var v=o.view||{}, k=v.grade||'';
     var c=el('div','card'+(i===0&&(s.options.length>1)?' top':'')+((s.shareSel||[]).indexOf(i)>=0?' picked':''));
@@ -364,6 +464,18 @@ function render(s){
     var ex=el('div','alts');
     s.examples.forEach(function(x){ex.appendChild(btn('',x,'seatscout://ask/'+encodeURIComponent(x)));});
     m.appendChild(ex);
+  }
+  if(s.watch){
+    label(m,'To watch'+(s.watch.length?' · tap to find seats':''));
+    var wl=el('div','rk wl');
+    if(!s.watch.length)wl.appendChild(el('div','hint','Nothing saved yet. Type “add Dune to my list”, or tap “+ To watch” on any search.'));
+    s.watch.forEach(function(w,i){
+      var row=el('div','x'),go=btn('',null,'seatscout://ask/'+encodeURIComponent(w.title));
+      go.style.cssText='flex:1;min-width:0;border:0;padding:0';
+      var t=el('div','w');t.appendChild(el('div','t',w.title));t.appendChild(el('div','s',w.sub));go.appendChild(t);
+      row.appendChild(go);row.appendChild(btn('rm','✕','seatscout://unwatch/'+i));wl.appendChild(row);
+    });
+    m.appendChild(wl);
   }
   if(s.readBack&&s.readBack.length){
     label(m,'How I read it · reply to change');
@@ -587,10 +699,12 @@ screen.shouldAllowRequest = (req) => {
   if (action === 'reset') { startOver(); return false; }
   if (action === 'sendshare') { sendShare(); return false; }
   if (action === 'sharecancel') { state.shareSel = []; draw(); return false; }
+  if (action === 'watchtoggle') { toggleWatchCurrent(); return false; }
+  if (action === 'unwatch') { unwatch(Number(idx)); return false; }
   if (action === 'ask') {
     let text = '';
     try { text = decodeURIComponent(idx || '').trim(); } catch (e) { text = ''; }
-    if (text) (setup ? setupAnswer(text) : text === PERSONAL ? startPersonal() : startTurn(text));
+    if (text) (setup ? setupAnswer(text) : text === PERSONAL ? startPersonal() : watchCommand(text) ? watchTyped(watchCommand(text)) : startTurn(text));
     return false;
   }
   const pick = picks[Number(idx)];
@@ -657,8 +771,48 @@ async function addToCalendar(i) {
     ev.calendar = await Calendar.defaultForEvents();
     ev.save();
     state.options[i].added = true;
+    const list = loadWatch(), wi = watchFind(list, p.movie);
+    if (wi >= 0) { list[wi] = { ...list[wi], booked: `${p.start.getMonth() + 1}/${p.start.getDate()}` }; saveWatch(list); }
   } catch (e) {
     state.note = `Couldn't add to your calendar: ${e}`;
+  }
+  await draw();
+}
+
+// The movie the current search is about: AMC's title once matched, else the plan's.
+function currentMovie() { return cache.title || (cache.plan && !cache.plan.askUser && cache.plan.movie) || ''; }
+function syncWatchState() {
+  state.watchMovie = currentMovie();
+  state.watchOn = !!state.watchMovie && watchFind(loadWatch(), state.watchMovie) >= 0;
+}
+async function toggleWatchCurrent() {
+  const movie = currentMovie();
+  if (!movie) return;
+  const list = loadWatch();
+  saveWatch(watchFind(list, movie) >= 0 ? watchRemove(list, movie) : watchAdd(list, movie));
+  syncWatchState();
+  await draw();
+}
+async function unwatch(i) {
+  const list = loadWatch();
+  if (!list[i]) return;
+  saveWatch(list.filter((_, k) => k !== i));
+  state.watch = watchView();
+  await draw();
+}
+// "add X to my list" / "remove X from my list": handled on the phone, no Claude call.
+async function watchTyped(cmd) {
+  const list = loadWatch();
+  if (cmd.action === 'add') {
+    const had = watchFind(list, cmd.title) >= 0;
+    saveWatch(watchAdd(list, cmd.title));
+    showWelcome();
+    state.note = had ? `“${cmd.title}” is already on your list.` : `Added “${cmd.title}”. Tap it below whenever you want seats.`;
+  } else {
+    const had = watchFind(list, cmd.title) >= 0;
+    saveWatch(watchRemove(list, cmd.title));
+    showWelcome();
+    state.note = had ? `Removed “${cmd.title}”.` : `“${cmd.title}” wasn’t on your list.`;
   }
   await draw();
 }
@@ -1314,6 +1468,7 @@ async function run() {
   markLaunch('screen ready');
 
   if (screenOk) {
+    await loadWatchFresh(); // the to-watch list may have changed on another device
     // Everything from here happens through the text box at the bottom.
     const saved = loadSession();
     if (saved) {
@@ -1412,7 +1567,7 @@ async function setupQuestion() {
       sub: 'Welcome to Seat Scout', headline: 'Set it up, or just search?',
       note: `Just search: checks all ${THEATERS.length} Manhattan AMCs and doesn’t read your calendar. Personalize: 5 quick questions plus calendar access, so picks fit your schedule and where you’ll be. You can switch later.`,
       placeholder: 'Or type “skip”…', options: [], checked: [], alternatives: [{ label: QUICK, ask: QUICK }, { label: PERSONAL, ask: PERSONAL }], altLabel: ' ', log: [],
-      past: [], you: '', done: false, reload: false, debug: false, startOver: false,
+      past: [], you: '', done: false, reload: false, debug: false, startOver: false, watch: null,
     });
     return draw();
   }
@@ -1420,7 +1575,7 @@ async function setupQuestion() {
   Object.assign(state, {
     sub: `Setup ${setup.i + 1} of ${SETUP_QUESTIONS.length}`, headline: s.q, note: s.hint,
     placeholder: 'Type your answer…', options: [], checked: [], alternatives: [{ label: 'Skip setup, just search', ask: QUICK }], altLabel: ' ', log: [],
-    past: [], you: '', done: false, reload: false, debug: false, startOver: false,
+    past: [], you: '', done: false, reload: false, debug: false, startOver: false, watch: null,
   });
   await draw();
 }
@@ -1460,6 +1615,7 @@ function showWelcome() {
     placeholder: 'Movie, who, when…', debug: false, options: [], checked: [], alternatives: [], ranked: [], readBack: [],
     examples: ['Dune in 70mm, best seats, I’m flexible', 'Wicked with 2 friends Saturday night', 'Something in IMAX after work this week'],
     past: [], you: '', log: [], sub: '', done: false, reload: false, startOver: false,
+    watch: watchView(), watchMovie: '', watchOn: false,
   });
   if (!useCalendar()) {
     state.note = 'Checking all Manhattan AMCs, not using your calendar. Add who and when if it matters, e.g. “Wicked with 2 friends Saturday night”.';
@@ -1487,6 +1643,7 @@ async function startTurn(text) {
   cache.title = null;
   state.past = convo.slice(0, -1).map((t) => ({ user: t.user, answer: t.answer ? t.answer.headline : '' }));
   state.you = text;
+  state.watch = null;
   state.sub = 'Works while Scriptable is open. If you leave, reopen Seat Scout to carry on.';
   state.startOver = true;
   return search('new message');
@@ -1555,7 +1712,7 @@ async function search(trigger = 'unknown') {
   const asked = conversationSoFar();
   // A reload redoes this message's search: count its thoroughness afresh.
   turn.coverage = { ...ZERO_COVERAGE };
-  Object.assign(state, { headline: '', note: '', options: [], ranked: [], readBack: [], examples: [], shareSel: [], checked: [], alternatives: [], altLabel: '', log: [], done: false, reload: true, debug: true });
+  Object.assign(state, { watchMovie: '', watchOn: false, headline: '', note: '', options: [], ranked: [], readBack: [], examples: [], shareSel: [], checked: [], alternatives: [], altLabel: '', log: [], done: false, reload: true, debug: true });
   picks = [];
   await draw();
 
@@ -1596,7 +1753,7 @@ async function search(trigger = 'unknown') {
     if (plan.askUser) {
       turn.answer = { headline: plan.askUser };
       finish('asked the user a question');
-      Object.assign(state, { headline: plan.askUser, done: true, reload: false, debug: false });
+      Object.assign(state, { headline: plan.askUser, done: true, reload: false, debug: false, watchMovie: '' });
       await draw();
       return;
     }
@@ -1631,6 +1788,12 @@ async function search(trigger = 'unknown') {
       if (keptL && Date.now() - (keptL.at || 0) < LISTINGS_FRESH_MIN * 60000) return keptL;
       try {
         cache.showtimes[ck] = { ...(await shared(`L${ck}`, () => twice(() => withPage((wv) => getShowtimes(wv, theater, day.date))))), at: Date.now() };
+        try {
+          const got = cache.showtimes[ck], list = loadWatch();
+          const seen = [...new Set([...(got.showtimes || []).map((x) => x.movie), ...(got.headings || [])])];
+          const next = list.length ? watchNoteListings(list, seen, day.date, theater.name) : list;
+          if (next !== list) saveWatch(next);
+        } catch (e) { /* the list is a nicety: never stop a search for it */ }
         return cache.showtimes[ck];
       } catch (e) {
         if (!prefetch) noteCoverage('theaterDaysFailed');
@@ -1949,6 +2112,7 @@ async function search(trigger = 'unknown') {
     }
     Object.assign(state, { headline: answer.headline, note: answer.note, readBack: plan.readBack || [], altLabel: '', checked: [coverageLine, ...(answer.checked || [])], alternatives: alternatives.slice(0, 4), log: [], sub: '', done: true, reload: false, debug: true });
     (report.coverage = report.coverage || {}).lastSearch = coverageLine;
+    syncWatchState();
     await draw();
   } catch (e) {
     if (String(e).includes(SUPERSEDED)) return; // a newer attempt owns the screen
