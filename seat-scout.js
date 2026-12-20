@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.35';
+const VERSION = '1.36';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -657,19 +657,26 @@ async function getShowtimes(wv, theater, day) {
           // under the showtime button. Look at the button and its nearest
           // wrappers, but only while a wrapper holds this one showtime, so a
           // neighbour's label is never borrowed.
-          var near = [el.innerText, el.getAttribute('aria-label'), el.getAttribute('title'), String(el.className || ''), el.getAttribute('aria-disabled') === 'true' || el.hasAttribute('disabled') ? 'sold out' : ''];
-          for (var up = el, k = 0; k < 4 && up; k++, up = up.parentElement) {
+          // Visible text and accessible names only: style class names can mention
+          // states that don't apply (e.g. a style for "almost full" on every button).
+          var near = [el.innerText, el.getAttribute('aria-label'), el.getAttribute('title'), el.getAttribute('aria-disabled') === 'true' || el.hasAttribute('disabled') ? 'sold out (button disabled)' : ''];
+          for (var up = el.parentElement, k = 0; k < 3 && up; k++, up = up.parentElement) {
             var tx = up.innerText || '';
             if ((tx.match(/\\d{1,2}:\\d{2}/g) || []).length > 1 || tx.length > 80) break;
-            near.push(tx, String(up.className || ''), up.getAttribute('aria-label') || '');
-            var sib = up.nextElementSibling, st = sib ? (sib.innerText || '') : '';
-            if (st && st.length < 30 && !/\\d{1,2}:\\d{2}/.test(st)) near.push(st); // a label, not the next showtime
+            near.push(tx, up.getAttribute('aria-label') || '');
           }
-          var nearText = near.join(' ').replace(/[-_]/g, ' ');
-          var avail = /sold\\s*out|unavailable/i.test(nearText) ? 'Sold out'
-            : /almost\\s*full|nearly\\s*full|selling\\s*(out|fast)|filling\\s*(up|fast)|limited\\s*(seats|availability)|few\\s*seats\\s*left/i.test(nearText) ? 'Nearly full' : '';
-          if (samples.length < 3) samples.push({ time: (el.innerText || '').trim().slice(0, 20), around: near.join(' | ').replace(/\\s+/g, ' ').slice(0, 200), avail: avail });
-          out.push({ id: sm[1], avail: avail, movie: curMovie, slug: curSlug, time: (el.innerText || el.getAttribute('aria-label') || '').trim(),
+          for (var sbase = el, k2 = 0; k2 < 3 && sbase; k2++, sbase = sbase.parentElement) {
+            var sib = sbase.nextElementSibling, st = sib ? (sib.innerText || '') : '';
+            if (st && st.length < 30 && !/\\d{1,2}:\\d{2}/.test(st)) { near.push(st); break; } // a label, not the next showtime
+            if ((sbase.parentElement && (sbase.parentElement.innerText || '').match(/\\d{1,2}:\\d{2}/g) || []).length > 1) break;
+          }
+          var nearText = near.filter(Boolean).join(' | ');
+          var mSold = /sold\\s*out|unavailable/i.exec(nearText), mFull = /almost\\s*full|nearly\\s*full|selling\\s*(out|fast)|filling\\s*(up|fast)|limited\\s*(seats|availability)|few\\s*seats\\s*left/i.exec(nearText);
+          var hit = mSold || mFull;
+          var avail = mSold ? 'Sold out' : mFull ? 'Nearly full' : '';
+          var availWhy = hit ? nearText.slice(Math.max(0, hit.index - 25), hit.index + hit[0].length + 10).replace(/\\s+/g, ' ') : '';
+          if (samples.length < 3) samples.push({ time: (el.innerText || '').trim().slice(0, 20), around: nearText.replace(/\\s+/g, ' ').slice(0, 200), avail: avail });
+          out.push({ id: sm[1], avail: avail, availWhy: availWhy, movie: curMovie, slug: curSlug, time: (el.innerText || el.getAttribute('aria-label') || '').trim(),
                      formats: own.length ? own : notStandard(curFmt), section: curLabel.slice(0, 60) });
           continue;
         }
@@ -1129,6 +1136,10 @@ async function search() {
     live();
     const quickNote = skipCalendar && useCalendar() ? '\n\n## This search (overrides the above where they disagree)\n- The user asked to ignore their calendar. You are not given it: assume they are free at any time. Drop every rule that depends on the calendar or their schedule: calendar conflicts, the workday, weekday 4:30pm starts, weekend mornings, no late show straight from work, and choosing days by how the calendar flows. Keep the seat rules and seats together. Also drop the 11:30pm end and every other time-of-day preference when they say "any time", mention time preferences, or name only specific times to avoid ("no 6am or 2:30am" means every other start time is fine).\n- Home and work in the preferences still help pick a convenient theater, but only as a tiebreaker.\n- Never mention the calendar, conflicts or "free evenings".\n- If they ask to look further out, go weeks or months ahead as far as AMC has listings.' : calendarOn ? '' : '\n\n## Quick start (overrides the above where they disagree)\n- The calendar is NOT connected: you know nothing about the user\'s schedule. Assume they are free; skip every rule that depends on calendar events, and never mention the calendar, conflicts or "free evenings".\n- Home and work are unknown: treat all theaters as equally convenient and pick on seats, format and time.\n- With no day named, prefer evenings (6-9pm starts) and weekend afternoons, soonest first; give options on different days.';
     const system = `You plan movie outings for one person in New York, using their preferences${calendarOn ? ' and calendar' : ''}. Today is ${stamp(now)}.\n\n${preferences}${quickNote}\n\n${JUDGING}`;
+    // A broad search ("every listing ranked", "best seats anywhere") presupposes no
+    // personal preferences: only what the user says, plus no accessibility seats
+    // and seats side by side for a group.
+    const broadSystem = `You plan movie outings in New York. Today is ${stamp(now)}.\n\n## Broad search\n- The user asked for a broad search: apply none of their saved preferences (times, days, theaters, distance from the screen, recliners, Dolby, 11:30pm end). Only what they say in this conversation counts.\n- Always: no accessibility seats, and a group sits side by side.\n- Rank purely on seat quality (grade, then how central and how far back), then soonest.\n\n${JUDGING}`;
     const seenFormats = knownFormats();
     const theaterList = THEATERS.map((t) => {
       const k = seenFormats[t.slug];
@@ -1138,7 +1149,7 @@ async function search() {
     if (!cache.plan) {
       await step('Working out when you could go… (up to a minute)');
       cache.plan = await raced(`plan${convo.length}`, () => twice(() => askClaude(key, system,
-        `${asked}\n\nTheaters:\n${theaterList}\n\nCalendar, next ${LOOKAHEAD_DAYS} days:\n${calendarOn ? calendar || '(no events)' : '(not connected)'}\n\nPlan which days and start-time windows to check on AMC. The user often abbreviates or misstates titles: give the official title as AMC would list it, plus aliases. The user's words in this conversation override every default in the preferences: if they name times to avoid, every other start time is allowed, with no default time limits added on top. If the user named one specific day, plan just that day. Otherwise think about which days are genuinely good for a movie, not just open: a free evening with room on both sides beats one squeezed between plans, before an early morning, or after a late night or travel. Order the days best first. With no date named, look from today through the next couple of weeks. Skip days the calendar rules out. If a format is required, only list theaters that have shown it (when known). In "why", say briefly what makes the day good or tight. Seat Scout skips seat maps for showtimes AMC marks Sold Out, and reads "Almost Full" ones later than the rest. If the user requires a format (70mm, IMAX...), set "format" so only those showtimes are checked. If they want the best seats anywhere or ask to check everything, set checkAll and list every day in their range (up to 21). Seat Scout reads seat maps most-promising first and stops once it has enough good options; it reports exactly what it didn't read. Set noSkipping only when they ask to read what was skipped. Don't promise anything beyond that.`,
+        `${asked}\n\nTheaters:\n${theaterList}\n\nCalendar, next ${LOOKAHEAD_DAYS} days:\n${calendarOn ? calendar || '(no events)' : '(not connected)'}\n\nPlan which days and start-time windows to check on AMC. The user often abbreviates or misstates titles: give the official title as AMC would list it, plus aliases. The user's words in this conversation override every default in the preferences: if they name times to avoid, every other start time is allowed, with no default time limits added on top. If the user named one specific day, plan just that day. Otherwise think about which days are genuinely good for a movie, not just open: a free evening with room on both sides beats one squeezed between plans, before an early morning, or after a late night or travel. Order the days best first. With no date named, look from today through the next couple of weeks. Skip days the calendar rules out. If a format is required, only list theaters that have shown it (when known). In "why", say briefly what makes the day good or tight. Seat Scout skips seat maps for showtimes AMC marks Sold Out, and reads "Almost Full" ones later than the rest. If the user requires a format (70mm, IMAX...), set "format" so only those showtimes are checked. If they want the best seats anywhere, every listing ranked, or ask to check everything, it's a broad search: set checkAll, list every day in their range (up to 21), and presuppose none of their saved preferences. Windows cover every showtime AMC lists (earliestStart 00:00, latestStart 23:59) minus only times they exclude, and frontRows is "allowed" with skipFrontRows 0 unless they limit rows. Seat Scout reads seat maps most-promising first and stops once it has enough good options; it reports exactly what it didn't read. Set noSkipping only when they ask to read what was skipped. Don't promise anything beyond that.`,
         PLAN_SCHEMA, 'medium')));
     }
     const plan = cache.plan;
@@ -1373,7 +1384,7 @@ async function search() {
         const listing = {
           day: day.date, theater: theater.slug, movie: shows.length ? shows[0].movie : undefined,
           found: shows.length, inWindow: inWindow.length, fit: fits.length,
-          listed: shows.map((s) => `${s.start} ${s.formats.join('/') || 'standard'}${s.section ? ` [${s.section}]` : ''}${s.avail ? ` (${s.avail})` : ''}`),
+          listed: shows.map((s) => `${s.start} ${s.formats.join('/') || 'standard'}${s.section ? ` [${s.section}]` : ''}${s.avail ? ` (${s.avail}: «${s.availWhy || ''}»)` : ''}`),
           moviesOnPage: shows.length ? undefined : got.headings, error: got.error,
           note: got.notAnnounced ? 'AMC lists no showtimes at all for this day yet (not on sale yet)' : undefined,
         };
@@ -1413,7 +1424,7 @@ async function search() {
     await step(`Read ${mapsOpened} seat map${mapsOpened === 1 ? '' : 's'}. Choosing…`);
     if (!cache.answer) {
       const forClaude = scanned.map(({ _pick, _end, ...rest }) => rest);
-      cache.answer = await raced(`answer${convo.length}`, () => twice(() => askClaude(key, system,
+      cache.answer = await raced(`answer${convo.length}`, () => twice(() => askClaude(key, plan.checkAll ? broadSystem : system,
         `${asked}\n\nYour plan: ${JSON.stringify({ ...plan, askUser: undefined })}${cache.title ? `\n\nOn AMC the movie is listed as "${cache.title}": use that title.` : ''}\n\nCalendar around the checked days:\n${calendarOn ? calendarNear(calendar, checkedDays) || '(no events)' : '(not connected)'}\n\nWhat AMC showed (only showtimes inside the planned windows had their seat maps read; "best" lists the best blocks of ${plan.groupSize} seats together ${frontSkip > 0 ? `past the first ${frontSkip} rows, as the user allowed` : frontSkip === 0 ? 'in any row, as the user allowed' : 'outside the front 30%'}; "openUsable" counts open non-accessibility seats and "furthestOpenBack" is how far back the furthest one is):\n${JSON.stringify(forClaude)}\n\nEvery showtime listed at each theater and day that was checked (time, format from AMC's labels, [section label]):\n${JSON.stringify(listings)}\n\nDays in the plan that were NOT checked: ${notChecked.length ? `${notChecked.join(', ')} (${stopReason})` : 'none'}.${plan.dolby === 'required' ? ' Only Dolby showtimes had their seat maps read.' : ''}\n\nShowtimes that fit but whose seat maps were NOT read (reason in brackets): ${unopened.length ? unopened.join('; ') : 'none'}. You may mention one as a fallback, but say its seats weren't checked.\n\nCoverage, counted by the app: ${coverageLine} Never say or imply that everything was checked unless this says "all of them". If something wasn't read, say what in "checked".\n\nGive the answer. Use only showtimeIds from the list above. "endsAt" is when they walk out (listed start + ~25 min of trailers + the runtime): use it for calendar fit and the 11:30pm rule. The user reads this at a glance on a phone: keep every field as short as its description says, and don't repeat in the note what the cards already show.`,
         ANSWER_SCHEMA, 'medium')));
     }
