@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.51';
+const VERSION = '1.52';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -514,6 +514,16 @@ ${END_SCRIPT}</body></html>`;
 
 const state = { sub: '', log: [], options: [], headline: '', note: '', debug: true, done: false };
 const report = { version: VERSION, steps: [] };
+// Timing for the performance log, kept with the session so a reopen or reload
+// still shows what came before: each launch of Scriptable (and how long it
+// took to get going), each search (what started it and how long each phase
+// took), every AMC page load and every Claude call, failed ones included.
+const perf = { launches: [], searches: [], amc: [], claude: [] };
+const PERF_KEEP = 150;
+const keepLast = (a) => { if (a.length > PERF_KEEP) a.splice(0, a.length - PERF_KEEP); };
+const clock = () => new Date().toTimeString().slice(0, 8);
+const secs = (ms) => Math.round(ms / 100) / 10;
+let curSearch = null; // the perf record of the search now running
 const screen = new WebView();
 let picks = []; // showtime data behind each option
 
@@ -533,13 +543,13 @@ const sessionPath = () => { const fm = FileManager.local(); return fm.joinPath(f
 // the request was read) and what came back, then this run's steps.
 function debugReport() {
   const turns = convo.map((t) => ({ user: t.user, plan: t.plan, answer: t.answer }));
-  return JSON.stringify({ ...report, turns }, null, 2);
+  return JSON.stringify({ ...report, perf: perfSummary(), turns }, null, 2);
 }
 function saveSession() {
   if (!convo.length) return;
   try {
     FileManager.local().writeString(sessionPath(), JSON.stringify({
-      savedAt: Date.now(), convo, cache, state, steps: report.steps.slice(-400),
+      savedAt: Date.now(), convo, cache, state, steps: report.steps.slice(-400), perf,
       picks: picks.map((p) => ({ ...p, start: p.start.toISOString() })),
     }));
   } catch (e) { /* not worth stopping for */ }
@@ -650,9 +660,33 @@ async function sendShare() {
   } catch (e) { /* cancelled: keep the selection */ }
 }
 const t0 = Date.now();
+perf.launches.push({ n: 1, clock: clock(), marks: {} });
+const launch = () => perf.launches[perf.launches.length - 1];
+// A moment in this launch, in seconds since Scriptable started the script.
+function markLaunch(what) { launch().marks[what] = secs(Date.now() - t0); }
+const sinceSearch = () => (curSearch ? secs(Date.now() - curSearch._t) : undefined);
+function perfSummary() {
+  const strip = (o) => Object.fromEntries(Object.entries(o).filter(([k]) => !k.startsWith('_')));
+  const amcOk = perf.amc.filter((a) => a.outcome === 'ok');
+  const avg = (xs) => (xs.length ? secs(xs.reduce((n, x) => n + x, 0) / xs.length * 1000) : undefined);
+  return {
+    launches: perf.launches,
+    searches: perf.searches.map(strip),
+    amcTotals: {
+      pages: perf.amc.length, ok: amcOk.length,
+      notOk: perf.amc.filter((a) => a.outcome !== 'ok').map((a) => `${a.kind} ${a.what}: ${a.outcome}${a.status ? ` (HTTP ${a.status})` : ''}`),
+      httpStatuses: perf.amc.reduce((m, a) => { const k = a.status || 'unknown'; m[k] = (m[k] || 0) + 1; return m; }, {}),
+      avgListingSecs: avg(amcOk.filter((a) => a.kind === 'listing').map((a) => a.secs)),
+      avgSeatMapSecs: avg(amcOk.filter((a) => a.kind === 'seats').map((a) => a.secs)),
+      maxPagesAtOnce: perf.amc.reduce((m, a) => Math.max(m, a.pagesBusy || 0), 0),
+    },
+    amc: perf.amc.map(strip),
+    claude: perf.claude,
+  };
+}
 async function say(line) {
   state.log.push(line);
-  report.steps.push({ at: `${Math.round((Date.now() - t0) / 1000)}s`, status: line });
+  report.steps.push({ at: `${Math.round((Date.now() - t0) / 1000)}s`, s: sinceSearch(), status: line });
   await draw();
 }
 
@@ -661,7 +695,7 @@ screen.shouldAllowRequest = (req) => {
   if (!url.startsWith('seatscout://')) return true;
   const [, action, idx] = url.replace('seatscout://', '/').split('/');
   if (action === 'debug') { Pasteboard.copy(debugReport()); return false; }
-  if (action === 'reload') { search(); return false; }
+  if (action === 'reload') { search('Reload tapped'); return false; }
   if (action === 'reset') { startOver(); return false; }
   if (action === 'sendshare') { sendShare(); return false; }
   if (action === 'sharecancel') { state.shareSel = []; draw(); return false; }
@@ -818,17 +852,17 @@ async function getKey(why) {
   return key;
 }
 
-async function askClaude(key, system, user, schema, effort) {
+async function askClaude(key, system, user, schema, effort, label = '') {
   const fast = FAST && !fastOff;
-  try { return await askClaudeOnce(key, system, user, schema, effort, fast); } catch (e) {
+  try { return await askClaudeOnce(key, system, user, schema, effort, fast, label); } catch (e) {
     // Fast mode busy or unavailable: same request at normal speed.
     if (!fast || /declined|authentication|invalid x-api-key/i.test(String(e))) throw e;
     if (/speed|fast/i.test(String(e))) fastOff = true;
     report.fastFallback = String(e).slice(0, 200);
-    return askClaudeOnce(key, system, user, schema, effort, false);
+    return askClaudeOnce(key, system, user, schema, effort, false, label);
   }
 }
-async function askClaudeOnce(key, system, user, schema, effort, fast) {
+async function askClaudeOnce(key, system, user, schema, effort, fast, label) {
   const viaInvite = isInviteCode(key);
   const req = new Request(viaInvite ? PROXY_URL : 'https://api.anthropic.com/v1/messages');
   req.method = 'POST';
@@ -849,11 +883,22 @@ async function askClaudeOnce(key, system, user, schema, effort, fast) {
     ...(fast ? { speed: 'fast' } : {}),
   });
   const began = Date.now();
-  const res = await withTimeout(req.loadJSON(), 150000, 'Claude');
-  if (res.usage) {
-    (report.claude = report.claude || []).push({ effort, secs: Math.round((Date.now() - began) / 1000),
-      speed: res.usage.speed || (fast ? 'fast?' : 'standard'), tokensIn: res.usage.input_tokens, tokensOut: res.usage.output_tokens });
+  // Every call is logged, failed ones too: which step asked, which search,
+  // when it started in that search, and the wall time including the network.
+  const rec = { call: label, search: curSearch ? curSearch.n : undefined, startedAt: sinceSearch(), effort, fast };
+  perf.claude.push(rec); keepLast(perf.claude);
+  let res;
+  try { res = await withTimeout(req.loadJSON(), 150000, 'Claude'); } catch (e) {
+    Object.assign(rec, { wallSecs: secs(Date.now() - began), error: String(e.message || e).slice(0, 160) });
+    throw e;
   }
+  rec.wallSecs = secs(Date.now() - began);
+  if (res.usage) {
+    (report.claude = report.claude || []).push({ call: label, effort, secs: Math.round((Date.now() - began) / 1000),
+      speed: res.usage.speed || (fast ? 'fast?' : 'standard'), tokensIn: res.usage.input_tokens, tokensOut: res.usage.output_tokens });
+    Object.assign(rec, { speed: res.usage.speed || (fast ? 'fast?' : 'standard'), tokensIn: res.usage.input_tokens, tokensOut: res.usage.output_tokens });
+  }
+  if (res.type === 'error') rec.error = `${res.error ? res.error.type : 'error'}: ${res.error ? String(res.error.message || '').slice(0, 120) : ''}`;
   if (res.type === 'error') {
     // A code the server turned down (or that keeps being turned down) is
     // retired on this phone, so the next step asks for the new one.
@@ -953,13 +998,35 @@ function noteAmcPages() {
   };
 }
 
-async function openPage(wv, url) {
+// Every AMC page load is logged for the performance log: when it started in
+// the search, how many hidden pages were busy at once, how long the load and
+// the wait for content took, the HTTP status where the browser reports it,
+// and how it ended (ok, a bot check, empty, an error). Bot checks and errors
+// are the early signs of AMC pushing back.
+function amcRecord(kind, what) {
+  const rec = { kind, what, search: curSearch ? curSearch.n : undefined, startedAt: sinceSearch(),
+    pagesBusy: POOL_SIZE - freePages.length, _t: Date.now() };
+  perf.amc.push(rec); keepLast(perf.amc);
+  return rec;
+}
+function amcDone(rec, outcome, extra = {}) {
+  if (!rec || rec.outcome) return;
+  Object.assign(rec, { outcome, secs: secs(Date.now() - rec._t), ...extra });
+  delete rec._t;
+}
+async function openPage(wv, url, rec) {
   countAmcPage(url);
+  const began = Date.now();
   await withTimeout(wv.loadURL(url), 30000, 'Loading AMC');
+  if (rec) rec.loadSecs = secs(Date.now() - began);
   // AMC's scripts log their own failures (an identity or logging request cut
   // off when the page is left), which Scriptable shows as "Errors Logged" on
-  // closing. They're the website's, not Seat Scout's: keep them quiet.
-  try { await withTimeout(wv.evaluateJavaScript('try{console.error=console.warn=function(){};}catch(e){}', false), 3000, 'quiet'); } catch (e) { /* not worth stopping for */ }
+  // closing. They're the website's, not Seat Scout's: keep them quiet. The same
+  // call reads the page's HTTP status, where the browser reports it.
+  try {
+    const status = await withTimeout(wv.evaluateJavaScript('try{console.error=console.warn=function(){};}catch(e){} (function(){try{var n=performance.getEntriesByType("navigation")[0];return n&&n.responseStatus||0;}catch(e){return 0;}})()', false), 3000, 'quiet');
+    if (rec && status) rec.status = status;
+  } catch (e) { /* not worth stopping for */ }
 }
 
 // Returns every showtime on the page, for every movie, so a listing loaded once
@@ -982,13 +1049,22 @@ function noteFormats(slug, showtimes) {
 
 async function getShowtimes(wv, theater, day) {
   const url = `${BASE}/movie-theatres/${MARKET}/${theater.slug}/showtimes/all/${day}/${theater.slug}/all`;
-  await openPage(wv, url);
+  const rec = amcRecord('listing', `${theater.slug} ${day}`);
+  try { return await readShowtimes(wv, theater, url, rec); } catch (e) {
+    amcDone(rec, /bot check/.test(String(e)) ? 'bot check' : `error: ${String(e.message || e).slice(0, 100)}`);
+    throw e;
+  }
+}
+async function readShowtimes(wv, theater, url, rec) {
+  await openPage(wv, url, rec);
   // Read the page top to bottom, the way a person does: a movie's title comes
   // first, then its format sections ("Dolby Cinema at AMC", "Digital", ...),
   // each followed by its showtimes. Every showtime belongs to the movie and the
   // format label seen most recently above it. Labels may be text, image alt
   // text, or an icon's accessible name, in any capitalization.
-  await waitUntil(wv, `document.querySelectorAll('a[href*="/showtimes/"]').length > 0 || /attention required|just a moment|access denied|forbidden/i.test(document.title) || /no showtimes (have been announced|found|available|scheduled)/i.test((document.body && document.body.innerText) || '')`, 10000);
+  const waitBegan = Date.now();
+  const ready = await waitUntil(wv, `document.querySelectorAll('a[href*="/showtimes/"]').length > 0 || /attention required|just a moment|access denied|forbidden/i.test(document.title) || /no showtimes (have been announced|found|available|scheduled)/i.test((document.body && document.body.innerText) || '')`, 10000);
+  Object.assign(rec, { readySecs: secs(Date.now() - waitBegan), ready });
   await sleep(800);
   const r = await pageEval(wv, `(function () {
     var FORMATS = ${JSON.stringify(FORMAT_RULES)};
@@ -1077,6 +1153,10 @@ async function getShowtimes(wv, theater, day) {
     }
     try { return JSON.stringify(read()); } catch (e) { return JSON.stringify({ error: String(e) }); }
   })()`);
+  if (r.blocked) amcDone(rec, 'bot check', { title: String(r.title || '').slice(0, 60) });
+  else if (r.notAnnounced) amcDone(rec, 'ok', { note: 'no showtimes announced' });
+  else if (!(r.showtimes || []).length && !(r.headings || []).length) amcDone(rec, 'empty page', { title: String(r.title || '').slice(0, 60) });
+  else amcDone(rec, 'ok', { showtimes: (r.showtimes || []).length });
   if (r.blocked) throw new Error(`AMC showed a bot check ("${r.title}"). AMC’s site is blocking this phone’s connection for now. If you use a VPN, turn it off; otherwise try again later, or switch between Wi-Fi and cellular.`);
   if (r.notAnnounced) return { showtimes: [], runtimes: {}, headings: [], notAnnounced: true };
   if (!(r.showtimes || []).length && !(r.headings || []).length) throw new Error(`the page came back empty; title "${r.title || ''}", text "${r.snippet || ''}"`);
@@ -1091,8 +1171,21 @@ async function getShowtimes(wv, theater, day) {
 }
 
 async function getSeats(wv, id) {
-  await openPage(wv, `${BASE}/showtimes/${id}/seats`);
-  await waitUntil(wv, `(function(){var m=document.querySelector('[aria-label*="Seat Selection" i]');return !!m&&m.querySelectorAll('input').length>10;})()`, 12000);
+  const rec = amcRecord('seats', id);
+  try {
+    await openPage(wv, `${BASE}/showtimes/${id}/seats`, rec);
+    const waitBegan = Date.now();
+    const ready = await waitUntil(wv, `(function(){var m=document.querySelector('[aria-label*="Seat Selection" i]');return !!m&&m.querySelectorAll('input').length>10;})()`, 12000);
+    Object.assign(rec, { readySecs: secs(Date.now() - waitBegan), ready });
+    const got = await readSeatPage(wv);
+    amcDone(rec, got.error ? `error: ${String(got.error).slice(0, 60)}` : 'ok', got.error ? { title: String(got.title || '').slice(0, 60) } : { seats: (got.seats || []).length });
+    return got;
+  } catch (e) {
+    amcDone(rec, `error: ${String(e.message || e).slice(0, 100)}`);
+    throw e;
+  }
+}
+function readSeatPage(wv) {
   return pageEval(wv, `(function () {
     function findMap() { return document.querySelector('[aria-label*="Seat Selection" i]'); }
     function read() {
@@ -1357,9 +1450,11 @@ const ANSWER_SCHEMA = {
 };
 
 async function run() {
+  markLaunch('script started');
   const key = await getKey();
   if (!key) return;
   runCtx = { key };
+  markLaunch('key ready');
 
   // Show the sheet first, then fill it: on some iPhones a page loaded before
   // the sheet opens stays blank.
@@ -1370,6 +1465,7 @@ async function run() {
     screenOk = (await screen.evaluateJavaScript('typeof render')) === 'function';
   } catch (e) { report.screenError = String(e); }
   report.screenOk = screenOk;
+  markLaunch('screen ready');
 
   if (screenOk) {
     await loadWatchFresh(); // the to-watch list may have changed on another device
@@ -1384,14 +1480,23 @@ async function run() {
       picks = (saved.picks || []).map((p) => ({ ...p, start: new Date(p.start) }));
       report.steps = saved.steps || [];
       report.restored = true;
+      // Earlier launches' timing comes back too; this launch is numbered after them.
+      const sp = saved.perf || {};
+      const now = launch();
+      perf.launches = [...(sp.launches || []), now];
+      now.n = perf.launches.length;
+      now.restored = true;
+      for (const k of ['searches', 'amc', 'claude']) perf[k] = [...(sp[k] || []), ...perf[k]];
       noteAmcPages();
       await draw();
-      if (!convo[convo.length - 1].answer) search();
+      markLaunch('session restored');
+      if (!convo[convo.length - 1].answer) search('reopened: carrying on an unfinished search');
     } else if (await needsSetup()) {
       await setupQuestion();
     } else {
       showWelcome();
       await draw();
+      markLaunch('ready for a message');
     }
     await closed;
     return;
@@ -1541,7 +1646,7 @@ async function startTurn(text) {
   state.watch = null;
   state.sub = 'Works while Scriptable is open. If you leave, reopen Seat Scout to carry on.';
   state.startOver = true;
-  return search();
+  return search('new message');
 }
 function conversationSoFar() {
   const earlier = convo.slice(0, -1).map((t) => `User: ${t.user}${t.planned ? `\nPlanned before: ${JSON.stringify(t.planned)}` : ''}\nYou answered: ${t.answer ? JSON.stringify(t.answer) : '(no answer)'}`);
@@ -1586,9 +1691,20 @@ async function twice(fn) {
   }
 }
 
-async function search() {
+async function search(trigger = 'unknown') {
   if (!runCtx || !convo.length) return;
   const mine = ++attempt;
+  // What started this search, and what was still running from the one before
+  // (a Reload mid-plan races a second Claude call against the first).
+  if (curSearch && !curSearch.ended) curSearch.ended = `replaced by search ${perf.searches.length + 1} at ${sinceSearch()}s`;
+  curSearch = { n: perf.searches.length + 1, launch: launch().n, trigger, message: convo.length, clock: clock(),
+    startedAt: secs(Date.now() - t0), stillRunning: Object.keys(inflight), reused: { plan: !!cache.plan, title: !!cache.title, answer: !!cache.answer },
+    phases: {}, _t: Date.now() };
+  perf.searches.push(curSearch); keepLast(perf.searches);
+  const me = curSearch;
+  // Phases are written to this search's own record, even if a Reload has started another.
+  const phase = (what) => { me.phases[what] = secs(Date.now() - me._t); };
+  const finish = (how) => { if (!me.ended) { me.ended = how; me.totalSecs = secs(Date.now() - me._t); } };
   const live = () => { if (mine !== attempt) throw new Error(SUPERSEDED); };
   const step = async (line) => { live(); await say(line); };
   const { key } = runCtx;
@@ -1608,7 +1724,9 @@ async function search() {
     if (calendarOn) await step('Reading your calendar…');
     const now = new Date();
     const calendar = calendarOn ? await readCalendar() : '';
+    if (calendarOn) phase('calendar read');
     const preferences = await loadPreferences();
+    phase('preferences loaded');
     if (calendarOn && /\(your neighborhood/i.test(preferences)) await say('Tip: fill in Home and Work in Files › iCloud Drive › Scriptable › “Seat Scout preferences.md” for better picks.');
     live();
     const quickNote = calendarOn ? '' : '\n\n## Quick start (overrides the above where they disagree)\n- The calendar is NOT connected: you know nothing about the user\'s schedule. Assume nothing is booked; never mention the calendar, conflicts or "free evenings".\n- Home and work are unknown: treat all theaters as equally convenient.\n- With no day named, soonest is good; give options on different days.';
@@ -1625,14 +1743,16 @@ async function search() {
       await step('Working out when you could go… (up to a minute)');
       cache.plan = await raced(`plan${convo.length}`, () => twice(() => askClaude(key, system,
         `${asked}\n\nTheaters:\n${theaterList}\n\nCalendar, next ${LOOKAHEAD_DAYS} days:\n${calendarOn ? calendar || '(no events)' : '(not connected)'}\n\n${PLANNING}\n\nPlan this search: which days, the start times they'd go to and how much each costs, the front-row rule, the priority and the depth. The user often abbreviates or misstates titles: give the official title as AMC would list it, plus aliases. If the user named one specific day, plan just that day. With no date named, look from today through the next couple of weeks. Skip days the calendar rules out, unless the calendar is a cost. If a format is required, set "format" and only list theaters that have shown it (when known). Seat Scout skips seat maps for showtimes AMC marks Sold Out, reads "Almost Full" ones later than the rest, and reads the most promising showtimes first (good seats at low cost), stopping when the depth is met; it reports exactly what it didn't read. Don't promise anything beyond that.`,
-        PLAN_SCHEMA, 'high')));
+        PLAN_SCHEMA, 'high', 'plan')));
     }
     const plan = cache.plan;
+    phase('plan ready');
     report.plan = plan;
     turn.plan = plan;
     live();
     if (plan.askUser) {
       turn.answer = { headline: plan.askUser };
+      finish('asked the user a question');
       Object.assign(state, { headline: plan.askUser, done: true, reload: false, debug: false, watchMovie: '' });
       await draw();
       return;
@@ -1660,9 +1780,10 @@ async function search() {
     let outsideTimes = 0; // showtimes of the movie at hours this search rules out
     const short = (t) => t.name.replace('AMC ', '');
 
-    async function listingsFor(day, theater) {
+    async function listingsFor(day, theater, prefetch = false) {
       const ck = `${theater.slug}|${day.date}`;
-      noteCoverage('theaterDays');
+      // A prefetch is counted when its day is actually used, not twice.
+      if (!prefetch) noteCoverage('theaterDays');
       const keptL = cache.showtimes[ck];
       if (keptL && Date.now() - (keptL.at || 0) < LISTINGS_FRESH_MIN * 60000) return keptL;
       try {
@@ -1675,7 +1796,7 @@ async function search() {
         } catch (e) { /* the list is a nicety: never stop a search for it */ }
         return cache.showtimes[ck];
       } catch (e) {
-        noteCoverage('theaterDaysFailed');
+        if (!prefetch) noteCoverage('theaterDaysFailed');
         if (!retryable(e)) throw e;
         // One slow theater doesn't sink the search: skip it and say so.
         return { failed: String(e.message || e), showtimes: [], runtimes: {}, headings: [] };
@@ -1763,7 +1884,8 @@ async function search() {
       const was = scanned.findIndex((x) => x.showtimeId === c.id);
       if (was >= 0) scanned.splice(was, 1); // read again: replace the older result
       const a = seatsRead.error ? null : analyze(seatsRead.seats, plan.groupSize || 1, { ...front, immersive: /imax|70\s*mm/i.test(`${(c.formats || []).join(' ')} ${c.section || ''} ${plan.format || ''}`) });
-      report.steps.push({ seatmap: c.id, seats: seatsRead.seats ? seatsRead.seats.length : 0, open: a ? a.openUsable : undefined, furthestOpenBack: a ? a.furthestOpenBack : undefined, grade: a ? a.grade : undefined, error: seatsRead.error });
+      // Named, because maps in a batch finish in any order.
+      report.steps.push({ seatmap: c.id, show: `${c.label} ${prettyTime(c.start)} ${short(c.theater)}${c.avail ? ` (AMC: ${c.avail})` : ''}`, s: sinceSearch(), seats: seatsRead.seats ? seatsRead.seats.length : 0, open: a ? a.openUsable : undefined, furthestOpenBack: a ? a.furthestOpenBack : undefined, grade: a ? a.grade : undefined, error: seatsRead.error });
       // End time is computed, not guessed: AMC's listed runtime (or the
       // plan's estimate) plus ~25 minutes of trailers after the listed start.
       const pageRt = parseRuntime(c.runtimeText);
@@ -1826,11 +1948,12 @@ async function search() {
       // 1. All of the day's theater listings at once.
       await step(`${label}: listings at ${theaters.map(short).join(', ')}…`);
       const results = await Promise.all(theaters.map((t) => listingsFor(day, t)));
+      phase(`listings ${day.date}`);
       live();
       // Start loading the next day's listings while this day's seat maps are read.
       const nextDay = plan.days[di + 1];
       if (nextDay) nextDay.theaters.map((slug) => THEATERS.find((t) => t.slug === slug)).filter(Boolean)
-        .forEach((t) => listingsFor(nextDay, t).catch(() => {}));
+        .forEach((t) => listingsFor(nextDay, t, true).catch(() => {}));
       if (results.length && results.every((g) => g.failed)) {
         throw new Error(`Couldn't load AMC's listings for ${label} (${results[0].failed}).`);
       }
@@ -1850,7 +1973,7 @@ async function search() {
             : `No “${plan.movie}” by that name on AMC for ${label}: finding the likeliest match…`);
           const pick = await raced(`title${convo.length}`, () => twice(() => askClaude(key, system,
             `${asked}\n\nThe user means the movie "${plan.movie}" (also: ${(plan.aliases || []).join(', ') || 'none'}). They often shorten, misspell or misremember titles, or leave out a subtitle or number.${matched.length ? ` These titles matched their words: ${matched.join('; ')}.` : ''} These are all the titles AMC lists at the checked theaters on ${day.date}:\n${titles.map((t) => `- ${t}`).join('\n')}\n\nWhich one did they most likely mean? Give its exact text from the list. Return an empty string only if none of them could reasonably be the movie they mean.`,
-            TITLE_SCHEMA, 'low')));
+            TITLE_SCHEMA, 'low', 'title')));
           live();
           if (pick.title && titles.includes(pick.title)) {
             cache.title = pick.title;
@@ -1858,6 +1981,7 @@ async function search() {
           } else {
             await step(`“${plan.movie}” isn’t on AMC’s listings for ${label}.`);
           }
+          phase('title matched');
         }
       }
 
@@ -1908,7 +2032,9 @@ async function search() {
     }
 
     // 2. Seat maps, most promising first, in passes (see readSeatMaps).
+    phase('seat maps started');
     const passInfo = await readSeatMaps(pool);
+    phase('seat maps done');
     // 3. Before choosing: the front-runners are read again if their maps are
     // more than a couple of minutes old (from earlier in this run, a follow-up
     // or a reopened session), so a recommended seat is one that's still open.
@@ -1931,12 +2057,14 @@ async function search() {
       const forClaude = scanned.map((x) => Object.fromEntries(Object.entries(x).filter(([k]) => !k.startsWith('_'))));
       cache.answer = await raced(`answer${convo.length}`, () => twice(() => askClaude(key, answerSystem(ignoreCalendar),
         `${asked}\n\nYour plan: ${JSON.stringify({ ...plan, askUser: undefined })}${cache.title ? `\n\nOn AMC the movie is listed as "${cache.title}": use that title.` : ''}\n\nCalendar around the checked days:\n${ignoreCalendar ? '(the user asked not to use it)' : calendarOn ? calendarNear(calendar, checkedDays) || '(no events)' : '(not connected)'}\n\nWhat AMC showed (only showtimes at times the plan allows had their seat maps read; "best" lists the best blocks of ${plan.groupSize} seats together under the plan's front-row rule (${plan.frontRows}${plan.frontRowsOut ? `, first ${plan.frontRowsOut} rows out` : ''}); "value" = best seat score minus "cost" (time, day, theater, by priority "${plan.priority}"); "openUsable" counts open non-accessibility seats and "furthestOpenBack" is how far back the furthest one is):\n${JSON.stringify(forClaude)}\n\nEvery showtime listed at each theater and day that was checked (time, format from AMC's labels, [section label]):\n${JSON.stringify(listings)}\n\nDays in the plan that were NOT checked: ${notChecked.length ? `${notChecked.join(', ')} (${stopReason})` : 'none'}.${plan.dolby === 'required' ? ' Only Dolby showtimes had their seat maps read.' : ''}\n\nShowtimes that fit but whose seat maps were NOT read (reason in brackets): ${unopened.length ? unopened.join('; ') : 'none'}. You may mention one as a fallback, but say its seats weren't checked.\n\nCoverage, counted by the app: ${coverageLine} Never say or imply that everything was checked unless this says "all of them". If something wasn't read, say what in "checked".\n\nGive the answer. Use only showtimeIds from the list above. "endsAt" is when they walk out (listed start + ~25 min of trailers + the runtime): use it for calendar fit and how late they get out. The user reads this at a glance on a phone: keep every field as short as its description says, and don't repeat in the note what the cards already show.`,
-        ANSWER_SCHEMA, 'medium')));
+        ANSWER_SCHEMA, 'medium', 'answer')));
     }
     live();
     const answer = cache.answer;
+    phase('answer ready');
+    finish('answer');
     report.answer = answer;
-    report.steps.push({ at: `${Math.round((Date.now() - t0) / 1000)}s`, status: 'answer ready' });
+    report.steps.push({ at: `${Math.round((Date.now() - t0) / 1000)}s`, s: sinceSearch(), status: 'answer ready' });
 
     const cards = [];
     for (const o of answer.options.slice(0, 3)) {
@@ -1988,10 +2116,11 @@ async function search() {
     await draw();
   } catch (e) {
     if (String(e).includes(SUPERSEDED)) return; // a newer attempt owns the screen
+    finish(`error: ${String(e.message || e).slice(0, 120)}`);
     // The invite code was turned down: ask for the new one right here, then carry on.
     if (/invite code/i.test(String(e)) && isInviteCode(key) && rejectedCodes().includes(normCode(key))) {
       const fresh = await getKey('That invite code isn’t valid anymore. Paste the new code you were sent.');
-      if (fresh && normCode(fresh) !== normCode(key)) { runCtx.key = fresh; return search(); }
+      if (fresh && normCode(fresh) !== normCode(key)) { runCtx.key = fresh; return search('new invite code'); }
     }
     report.error = String(e);
     const lost = retryable(e);
