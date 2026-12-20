@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.47';
+const VERSION = '1.48';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -390,7 +390,7 @@ function render(s){
   if(ln.childNodes.length)m.appendChild(ln);
   var old=document.getElementById('sb');if(old)old.remove();
   var n=(s.shareSel||[]).length;
-  if(n){var sb=el('div','sharebar');sb.id='sb';sb.appendChild(btn('btn primary',n===1?'Send this pick':'Send '+n+' picks · ask which works','seatscout://sendshare'));sb.appendChild(btn('x','Cancel','seatscout://sharecancel'));document.body.appendChild(sb);}
+  if(n){var sb=el('div','sharebar');sb.id='sb';sb.appendChild(btn('btn primary',n===1?'Send this pick':'Send '+n+' picks','seatscout://sendshare'));sb.appendChild(btn('x','Cancel','seatscout://sharecancel'));document.body.appendChild(sb);}
   document.body.classList.toggle('sharing',!!n);
   // When the answer arrives, jump to it (its headline, just under the header),
   // instead of leaving the reader at the bottom where the progress steps were.
@@ -459,8 +459,7 @@ function shareText(items) {
     const seat = `${x.seats}${g === 'Great' || g === 'Good' ? `, ${g.toLowerCase()} seat${many ? 's' : ''}` : ''}`;
     return `${lead}${x.day} · ${x.time} · ${x.theater}\n${ask ? '    ' : ''}${seat} · out ${x.out}${ask ? '' : `\n${p.url.replace(/\/seats$/, '')}`}`;
   });
-  const nums = items.map((_, k) => k + 1);
-  const reply = ask ? `\n\nWhich works for you? Reply ${nums.slice(0, -1).join(', ')} or ${nums[nums.length - 1]}.` : '';
+  const reply = ask ? '\n\nAny preference?' : '';
   return `${ask ? `Want to see ${title}?` : title}\n\n${lines.join('\n\n')}${reply}`;
 }
 function shareImage(items) {
@@ -485,7 +484,7 @@ function shareImage(items) {
   shape('#e1252f', pad + 1, pad + 4, 9, 9, 2);
   text('SEAT SCOUT', pad + 18, pad, 200, 18, Font.heavySystemFont(12), '#a3a3a3');
   text(pick.movie, pad, pad + 22, W - pad * 2, 34, Font.heavySystemFont(26), '#f5f5f5');
-  text(ask ? `${o.format ? `${o.format} · ` : ''}Which works for you?` : o.format || ' ', pad, pad + 54, W - pad * 2, 24, Font.semiboldSystemFont(16), ask ? '#ff5a60' : '#a3a3a3');
+  text(o.format || ' ', pad, pad + 54, W - pad * 2, 24, Font.semiboldSystemFont(16), '#a3a3a3');
   items.forEach(({ o: x }, k) => {
     const y = headH + k * (rowH + gap), cx = pad, cw = W - pad * 2;
     shape('#161616', cx, y, cw, rowH, 16);
@@ -514,7 +513,7 @@ function shareImage(items) {
       shape(lit ? color : r < 2 ? '#262626' : '#3a3a3a', mx + 10 + c * 10, my + 22 + r * 10, 8, 6, 2);
     }
   });
-  if (ask) text(`Reply ${items.map((_, k) => k + 1).join(', ').replace(/, (\d+)$/, ' or $1')}`, pad, H - pad - footH + 18, W - pad * 2, 26, Font.semiboldSystemFont(16), '#a3a3a3', true);
+  if (ask) text('Any preference?', pad, H - pad - footH + 18, W - pad * 2, 26, Font.semiboldSystemFont(17), '#f5f5f5', true);
   return dc.getImage();
 }
 // ---- share end ----
