@@ -156,3 +156,8 @@ test('seats first: a calendar clash is named and ranked lower, never hidden', ()
   assert.strictEqual(c.fit, 'ideal');
   assert.strictEqual(c.clash, 'Dinner at 8');
 });
+
+test('calendar "ignore": a clash never hides a showtime', () => {
+  const dinner = day(WED, 'good', [{ from: '17:30', to: '20:00', what: 'Dinner at 8', tentative: false }]);
+  assert.strictEqual(T.showCost({ ...ORDINARY, calendar: 'ignore' }, dinner, { start: '19:00' }).fit, 'ideal');
+});

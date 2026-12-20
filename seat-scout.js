@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.39';
+const VERSION = '1.40';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -114,27 +114,23 @@ const JUDGING = `How to judge:
 
 // How Claude turns a request into this search's tradeoffs: the saved
 // preferences are the user's ordinary week, the request says what's different.
-const PLANNING = `## Reading the request: hard limits, costs, priority
-Work like a smart friend who knows the user's ordinary week and listens for what is different this time. The user should never have to spell out what a sensible person would infer. Sort everything into three kinds:
-1. Hard limits (pass or fail), kept short: the format they require, seats together, no accessibility seats, times or rows they rule out in words, and the middle of the night (about 1am to 8:30am starts) unless they ask for it. Firm calendar clashes too, but only when calendar is "hard".
-2. Costs: time of day, which day, a calendar clash, distance from the screen, how convenient the theater is. Anything a person would trade for something better is a cost, not a limit: it lowers a showtime's rank, it doesn't hide it.
-3. Priority, what this search is mostly about:
-   - seats: "best seats", "best anywhere", "check everything", or a premium format they'd plan around (70mm, IMAX). Time and day costs count half.
-   - time: a set slot ("tonight", "after work", "before dinner", "Saturday afternoon"). Time and day costs count double: OK seats at the right time beat great seats at the wrong one.
-   - balanced: everything else.
+const PLANNING = `## Reading the request: what matters to this person, this time
+People describe what they want in endlessly different ways: casually, in shorthand, by implication, sometimes contradicting their usual habits. Your job is to understand the intent behind their words, the way a perceptive friend would, and turn it into the dimensions below. Never match keywords: any example wording here only illustrates an idea. If a sensible person would infer something, infer it; the user should never have to spell it out.
 
-Flexibility is the key signal. "I'm flexible", "flexible on time", "any time", "whenever", "on vacation", "off this week", or simply a seats priority, all mean the same thing: they will rearrange their day for the right seats. Then:
-- calendar is "cost": a clash lowers the rank and is named, it never hides a showtime, and no day is skipped for the calendar;
-- weekday daytime is fine (they can take the time), and every start from 09:00 to 24:00 is in a band (ideal 10:00-22:00, fine 09:00-10:00 and 22:00-24:00), with 00:00-01:00 onlyIfMuchBetter;
-- the date range is as wide as AMC sells: with no dates named, every day from today up to 31 days out (good seats for a popular film are usually further out).
-Without a flexibility signal, start from the ordinary week in the preferences (they are the starting point, not rules, even where they say hard limit): weekdays ideal 18:00-20:30, fine 16:30-18:00 and 20:30-21:15, stretch 16:00-16:30; weekends ideal 13:00-20:00, fine 12:00-13:00 and 20:00-21:00, stretch 21:00-22:00; calendar "hard"; the next ~2 weeks.
-- Their words always win: a time they rule out goes in a band with fit "never"; a time they ask for is ideal; a row limit they give is exact (frontRowsOut). "Ignore my calendar" means calendar "cost" with no clashes at all.
-- Front rows (frontRows): never by default. stretch when seats are the priority and the format is scarce (a required 70mm or IMAX): they'd rather sit close than miss it, but close seats rank below any comparable seat further back. fine only when they say closer is fine or that they like sitting close.
-- Days: with the calendar, each day's clashes are the listed start times that would overlap an event, travel included (start + ~25 min + runtime), each naming the event; fit rates the day: great (free, room on both sides), good, ok, tight (squeezed, early next morning, after travel). Tentative ("?") events are always a cost, never a limit.
-- depth: enough (default: stop once there are good options on 3 days), wide (seats priority: read more and show every seat map ranked), all (they ask to check everything, to read what was skipped, or not to guess).
-- Before you answer, check the plan against the user's likely reaction: which showtimes will it hide (a weekday 11am? a Saturday 11pm? a whole day for a dinner? next month?) and would they say "why didn't you include that?" If so, it's a cost, not a limit: put it back.
-- readBack: the 2-4 assumptions that most shape this search, in plain words, each with its reason, so they can correct you, e.g. "Any day 9am-midnight, calendar only lowers rank: you're flexible", "Front rows only if nothing else: 70mm is scarce", "12/20 to 1/20: good seats are further out".
-- A follow-up keeps the earlier plan ("Planned before" in the conversation) except what the new message changes.`;
+The dimensions:
+- Priority: what this outing is mostly about. seats when the experience is the point (best seats, a premium format they'd plan around, "worth the trip"); time when it has to fit a slot in their life (tonight, after work, between plans); balanced otherwise. Seats counts time and day costs half; time counts them double.
+- Flexibility about when: how far they'd rearrange their life. Read it from everything they say and imply: being flexible, free, off work, on holiday, retired, "whenever", indifference to timing, or just how much more they care about the seats than the slot. More flexibility means wider time bands, weekday daytime as fine, the calendar as a cost rather than a limit, and dates as far out as AMC sells (up to 31 days; good seats for a popular film are usually further out). Less means their ordinary week and the next ~2 weeks.
+- The calendar (calendar): hard (a firm clash rules a showtime out; the default for someone fitting a movie into a busy life), cost (a clash only lowers the rank and is named: when they're flexible, want to see everything, or would move plans for the right seats), ignore (they don't want it used at all, however they put it: then rate days and pick dates as if it were empty). Tentative ("?") events are always a cost.
+- Time of day (weekdayTimes, weekendTimes): bands of listed start times with a fit: ideal, fine, stretch (they'd go, at a cost), onlyIfMuchBetter, never (ruled out in words). A start in no band is not read. The middle of the night (about 1am to 8:30am) is out unless they ask for it. Anchors, to adjust by judgment: an ordinary week is weekdays ideal 18:00-20:30, fine 16:30-18:00 and 20:30-21:15, stretch 16:00-16:30, weekends ideal 13:00-20:00, fine 12:00-13:00 and 20:00-21:00, stretch 21:00-22:00; fully flexible is every day ideal 10:00-22:00, fine 09:00-10:00 and 22:00-24:00, onlyIfMuchBetter 00:00-01:00. Most requests sit somewhere between.
+- Distance from the screen (frontRows): never by default; stretch when seats are the priority and the format is scarce (they'd rather sit close than miss it, but close seats rank below comparable seats further back); fine when they like sitting close. frontRowsOut: rows they rule out in words.
+- Days: rate each day (fit: great, good, ok, tight) by how it flows (with the calendar: free with room either side vs squeezed, early next morning, after travel; without: by the request alone). With calendar hard or cost, list each day's clashes: listed start times that would overlap an event, travel included (start + ~25 min + runtime), naming the event.
+- depth: enough (stop once there are good options on 3 days), wide (seats priority: read more, show every seat map ranked), all (they want everything checked, what was skipped read, or no guessing).
+
+The saved preferences describe the user's ordinary week: the starting point, not rules, even where they call something a hard limit. What the user says now always wins, and what they imply counts too.
+
+Before you answer, check the plan against how this person would react: which showtimes will it hide (a weekday morning? a late show? a whole day for one dinner? next month?) and would they say "why didn't you include that?" If so, make it a cost instead of a limit.
+- readBack: the 2-4 assumptions that most shape this search, in plain words, each with its reason, so they can correct you, e.g. "Any day 9am-midnight, calendar only lowers rank: you're flexible", "Front rows only if nothing else: 70mm is scarce".
+- A follow-up keeps the earlier plan ("Planned before" in the conversation) except what the new message changes, said or implied.`;
 
 // ---------- small helpers ----------
 const pad = (n) => String(n).padStart(2, '0');
@@ -871,7 +867,7 @@ function showCost(plan, day, show, theaterIndex = 0) {
   let fit = timeFit(plan, day, show.start);
   const clash = clashAt(day, show.start);
   // Flexible searches never hide a showtime for the calendar: seats first, "check everything", or calendar "cost".
-  const calendarIsCost = plan.calendar === 'cost' || plan.depth === 'all' || plan.priority === 'seats';
+  const calendarIsCost = plan.calendar === 'cost' || plan.calendar === 'ignore' || plan.depth === 'all' || plan.priority === 'seats';
   if (clash && !clash.tentative && !calendarIsCost) fit = 'never';
   const w = PRIORITY_WEIGHT[plan.priority] || 1;
   let cost = w * ((FIT_COST[fit] || 0) + (DAY_COST[day.fit] == null ? 0.05 : DAY_COST[day.fit]) + 0.02 * theaterIndex);
@@ -907,7 +903,7 @@ const PLAN_SCHEMA = {
     dolby: { type: 'string', enum: ['required', 'preferred', 'neutral'] },
     format: { type: 'string', description: 'Empty unless the user requires one projection format (hard). Then a short word from AMC\'s format labels, e.g. "70mm", "IMAX", "Laser", "Dolby". Only showtimes in that format are read.' },
     priority: { type: 'string', enum: ['seats', 'balanced', 'time'], description: 'What this search is mostly about: seats (time and day costs count half), time (they count double), or balanced.' },
-    calendar: { type: 'string', enum: ['hard', 'cost'], description: 'hard: a firm calendar clash rules a showtime out. cost: the user is flexible, asked to see every showtime, or said to ignore the calendar: clashes only lower the rank and are named.' },
+    calendar: { type: 'string', enum: ['hard', 'cost', 'ignore'], description: 'hard: a firm calendar clash rules a showtime out. cost: clashes only lower the rank and are named (the user is flexible or wants to see everything). ignore: the user does not want the calendar used at all.' },
     weekdayTimes: TIME_BANDS('Start-time bands for Mon-Fri, for this search. Times in no band are never read (with priority seats, times 09:00-01:00 in no band count as stretch).'),
     weekendTimes: TIME_BANDS('Start-time bands for Sat-Sun, for this search. Times in no band are never read (with priority seats, times 09:00-01:00 in no band count as stretch).'),
     frontRows: { type: 'string', enum: ['never', 'stretch', 'fine'], description: 'Seats in the front 30% of rows: never (ordinary rule), stretch (allowed, ranked below comparable seats further back), fine (the user likes it closer).' },
@@ -1178,12 +1174,6 @@ async function startTurn(text) {
   state.startOver = true;
   return search();
 }
-// True when the user asked, anywhere in the conversation, not to use their
-// calendar: "ignore my calendar", "no calendar restrictions", "skip the calendar"...
-function askedToSkipCalendar(text) {
-  return /\b(ignore|ignoring|forget|skip|without|no|disregard|don.?t (use|check|look at))\b[^.\n]{0,25}\bcalendar\b|\bcalendar\b[^.\n]{0,15}\b(off|aside|doesn.?t matter)\b/i.test(String(text || ''));
-}
-
 function conversationSoFar() {
   const earlier = convo.slice(0, -1).map((t) => `User: ${t.user}${t.planned ? `\nPlanned before: ${JSON.stringify(t.planned)}` : ''}\nYou answered: ${t.answer ? JSON.stringify(t.answer) : '(no answer)'}`);
   const latest = convo[convo.length - 1].user;
@@ -1243,19 +1233,19 @@ async function search() {
 
   try {
     if (mine > 1) await step('Reloading: keeping what was already done…');
-    // "Ignore my calendar" anywhere in this conversation switches it off in
-    // code, not just in the prompt, so Claude can't fall back on it.
-    const skipCalendar = askedToSkipCalendar(convo.map((t) => t.user).join('\n'));
-    const calendarOn = useCalendar() && !skipCalendar;
-    if (skipCalendar && useCalendar()) await step('Not using your calendar for this search.');
+    // Whether to use the calendar this time is Claude's call from the user's
+    // words (plan.calendar "ignore"); the code then enforces it below.
+    const calendarOn = useCalendar();
     if (calendarOn) await step('Reading your calendar…');
     const now = new Date();
     const calendar = calendarOn ? await readCalendar() : '';
     const preferences = await loadPreferences();
     if (calendarOn && /\(your neighborhood/i.test(preferences)) await say('Tip: fill in Home and Work in Files › iCloud Drive › Scriptable › “Seat Scout preferences.md” for better picks.');
     live();
-    const quickNote = skipCalendar && useCalendar() ? '\n\n## This search (overrides the above where they disagree)\n- The user asked to ignore their calendar. You are not given it: assume nothing is booked, and drop calendar conflicts and choosing days by how the calendar flows. Whether they are free during the workday is a separate question: read it from what they say (see Reading the request).\n- Home and work in the preferences still help pick a convenient theater, but only as a tiebreaker.\n- Never mention the calendar, conflicts or "free evenings".\n- If they ask to look further out, go weeks or months ahead as far as AMC has listings.' : calendarOn ? '' : '\n\n## Quick start (overrides the above where they disagree)\n- The calendar is NOT connected: you know nothing about the user\'s schedule. Assume nothing is booked; never mention the calendar, conflicts or "free evenings".\n- Home and work are unknown: treat all theaters as equally convenient.\n- With no day named, soonest is good; give options on different days.';
+    const quickNote = calendarOn ? '' : '\n\n## Quick start (overrides the above where they disagree)\n- The calendar is NOT connected: you know nothing about the user\'s schedule. Assume nothing is booked; never mention the calendar, conflicts or "free evenings".\n- Home and work are unknown: treat all theaters as equally convenient.\n- With no day named, soonest is good; give options on different days.';
     const system = `You plan movie outings for one person in New York, using their preferences${calendarOn ? ' and calendar' : ''}. Today is ${stamp(now)}.\n\n${preferences}${quickNote}\n\n${JUDGING}`;
+    const IGNORE_NOTE = '\n\n## This search (overrides the above where they disagree)\n- The user asked not to use their calendar. You are not given it: assume nothing is booked; never mention the calendar, conflicts or "free evenings".';
+    const answerSystem = (ignore) => ignore ? `You plan movie outings for one person in New York, using their preferences. Today is ${stamp(now)}.\n\n${preferences}${IGNORE_NOTE}\n\n${JUDGING}` : system;
     const seenFormats = knownFormats();
     const theaterList = THEATERS.map((t) => {
       const k = seenFormats[t.slug];
@@ -1278,6 +1268,10 @@ async function search() {
       await draw();
       return;
     }
+    // The user asked not to use the calendar (however they put it): enforced
+    // here, so nothing calendar-based can creep back in.
+    const ignoreCalendar = calendarOn && plan.calendar === 'ignore';
+    if (ignoreCalendar) { for (const d of plan.days || []) d.clashes = []; await step('Not using your calendar for this search, as you asked.'); }
     await step(plan.summary);
     if ((plan.readBack || []).length) await step(`Reading it as: ${plan.readBack.join(' · ')}`);
 
@@ -1548,8 +1542,8 @@ async function search() {
     await step(`Read ${mapsOpened} seat map${mapsOpened === 1 ? '' : 's'}. Choosing…`);
     if (!cache.answer) {
       const forClaude = scanned.map(({ _pick, _end, ...rest }) => rest);
-      cache.answer = await raced(`answer${convo.length}`, () => twice(() => askClaude(key, system,
-        `${asked}\n\nYour plan: ${JSON.stringify({ ...plan, askUser: undefined })}${cache.title ? `\n\nOn AMC the movie is listed as "${cache.title}": use that title.` : ''}\n\nCalendar around the checked days:\n${calendarOn ? calendarNear(calendar, checkedDays) || '(no events)' : '(not connected)'}\n\nWhat AMC showed (only showtimes at times the plan allows had their seat maps read; "best" lists the best blocks of ${plan.groupSize} seats together under the plan's front-row rule (${plan.frontRows}${plan.frontRowsOut ? `, first ${plan.frontRowsOut} rows out` : ''}); "value" = best seat score minus "cost" (time, day, theater, by priority "${plan.priority}"); "openUsable" counts open non-accessibility seats and "furthestOpenBack" is how far back the furthest one is):\n${JSON.stringify(forClaude)}\n\nEvery showtime listed at each theater and day that was checked (time, format from AMC's labels, [section label]):\n${JSON.stringify(listings)}\n\nDays in the plan that were NOT checked: ${notChecked.length ? `${notChecked.join(', ')} (${stopReason})` : 'none'}.${plan.dolby === 'required' ? ' Only Dolby showtimes had their seat maps read.' : ''}\n\nShowtimes that fit but whose seat maps were NOT read (reason in brackets): ${unopened.length ? unopened.join('; ') : 'none'}. You may mention one as a fallback, but say its seats weren't checked.\n\nCoverage, counted by the app: ${coverageLine} Never say or imply that everything was checked unless this says "all of them". If something wasn't read, say what in "checked".\n\nGive the answer. Use only showtimeIds from the list above. "endsAt" is when they walk out (listed start + ~25 min of trailers + the runtime): use it for calendar fit and how late they get out. The user reads this at a glance on a phone: keep every field as short as its description says, and don't repeat in the note what the cards already show.`,
+      cache.answer = await raced(`answer${convo.length}`, () => twice(() => askClaude(key, answerSystem(ignoreCalendar),
+        `${asked}\n\nYour plan: ${JSON.stringify({ ...plan, askUser: undefined })}${cache.title ? `\n\nOn AMC the movie is listed as "${cache.title}": use that title.` : ''}\n\nCalendar around the checked days:\n${ignoreCalendar ? '(the user asked not to use it)' : calendarOn ? calendarNear(calendar, checkedDays) || '(no events)' : '(not connected)'}\n\nWhat AMC showed (only showtimes at times the plan allows had their seat maps read; "best" lists the best blocks of ${plan.groupSize} seats together under the plan's front-row rule (${plan.frontRows}${plan.frontRowsOut ? `, first ${plan.frontRowsOut} rows out` : ''}); "value" = best seat score minus "cost" (time, day, theater, by priority "${plan.priority}"); "openUsable" counts open non-accessibility seats and "furthestOpenBack" is how far back the furthest one is):\n${JSON.stringify(forClaude)}\n\nEvery showtime listed at each theater and day that was checked (time, format from AMC's labels, [section label]):\n${JSON.stringify(listings)}\n\nDays in the plan that were NOT checked: ${notChecked.length ? `${notChecked.join(', ')} (${stopReason})` : 'none'}.${plan.dolby === 'required' ? ' Only Dolby showtimes had their seat maps read.' : ''}\n\nShowtimes that fit but whose seat maps were NOT read (reason in brackets): ${unopened.length ? unopened.join('; ') : 'none'}. You may mention one as a fallback, but say its seats weren't checked.\n\nCoverage, counted by the app: ${coverageLine} Never say or imply that everything was checked unless this says "all of them". If something wasn't read, say what in "checked".\n\nGive the answer. Use only showtimeIds from the list above. "endsAt" is when they walk out (listed start + ~25 min of trailers + the runtime): use it for calendar fit and how late they get out. The user reads this at a glance on a phone: keep every field as short as its description says, and don't repeat in the note what the cards already show.`,
         ANSWER_SCHEMA, 'medium')));
     }
     live();
