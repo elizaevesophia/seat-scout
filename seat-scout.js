@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.23';
+const VERSION = '1.24';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -534,7 +534,24 @@ async function waitUntil(wv, testJs, ms) {
   }
   return false;
 }
+// Every AMC page this phone loads, counted per day and kept across runs, so the
+// debug report shows how hard Seat Scout has been on AMC today.
+const amcCountPath = () => { const fm = FileManager.local(); return fm.joinPath(fm.documentsDirectory(), 'seat-scout-amc-pages.json'); };
+function amcPagesToday() {
+  const d = new Date(), today = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+  try { const fm = FileManager.local(); const c = fm.fileExists(amcCountPath()) ? JSON.parse(fm.readString(amcCountPath())) : {}; if (c.day === today) return c; } catch (e) { /* start over */ }
+  return { day: today, listings: 0, seatMaps: 0 };
+}
+report.amcPagesToday = amcPagesToday();
+function countAmcPage(url) {
+  const c = amcPagesToday();
+  if (/\/seats\b/.test(url)) c.seatMaps += 1; else c.listings += 1;
+  report.amcPagesToday = c;
+  try { FileManager.local().writeString(amcCountPath(), JSON.stringify(c)); } catch (e) { /* not worth stopping for */ }
+}
+
 async function openPage(wv, url) {
+  countAmcPage(url);
   await withTimeout(wv.loadURL(url), 30000, 'Loading AMC');
 }
 
