@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.29';
+const VERSION = '1.30';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -708,9 +708,13 @@ async function getSeats(wv, id) {
 }
 
 // Best blocks of N seats together, graded the way the playbook grades them.
-function analyze(seats, groupSize) {
+// skipFrontRows: 0 keeps the usual rule (never the front 30% of rows). When the
+// user explicitly lifts it ("anything but the first two rows"), only that many
+// front rows are left out; seats in the front 30% then grade as Poor.
+function analyze(seats, groupSize, skipFrontRows = 0) {
   if (!seats || !seats.length) return null;
   const rows = seats.map((s) => s.r), cols = seats.map((s) => s.c);
+  const rowOrder = [...new Set(rows)].sort((a, b) => a - b);
   const minRow = Math.min(...rows), rowSpan = Math.max(1, Math.max(...rows) - minRow);
   const minCol = Math.min(...cols), maxCol = Math.max(...cols);
   const center = (minCol + maxCol) / 2, half = Math.max(0.5, (maxCol - minCol) / 2);
@@ -725,11 +729,12 @@ function analyze(seats, groupSize) {
       if (!blk.every(ok)) continue;
       if (!blk.every((s, j) => j === 0 || s.c === blk[j - 1].c + 1)) continue;
       const depth = (Number(r) - minRow) / rowSpan;
-      if (depth < P.minDepth) continue;
+      if (skipFrontRows > 0 ? rowOrder.indexOf(Number(r)) < skipFrontRows : depth < P.minDepth) continue;
       const mid = (blk[0].c + blk[blk.length - 1].c) / 2;
       const off = Math.abs(mid - center) / half;
       let d;
-      if (depth <= P.idealDepth) { const t = (P.idealDepth - depth) / (P.idealDepth - P.minDepth); d = 1 - 0.8 * t * t; }
+      if (depth < P.minDepth) d = 0.2 * depth / P.minDepth;
+      else if (depth <= P.idealDepth) { const t = (P.idealDepth - depth) / (P.idealDepth - P.minDepth); d = 1 - 0.8 * t * t; }
       else d = 1 - P.backPenalty * (depth - P.idealDepth) / (1 - P.idealDepth);
       const c = 1 - P.edgePenalty * Math.pow(Math.min(1, off), 1.5);
       const score = (P.depthWeight * d + P.centerWeight * c) / (P.depthWeight + P.centerWeight);
@@ -754,14 +759,18 @@ function analyze(seats, groupSize) {
     recliners: seats.some((s) => /recliner/i.test(s.k)),
     seatTypes: [...new Set(seats.map((s) => s.k))].slice(0, 4),
     best: blocks.slice(0, 3),
-    grade: blocks.length ? blocks[0].grade : 'none together outside the front 30%',
+    // Open seats a person could take (not accessibility seats), and how far
+    // back the furthest one is: shows whether "none" means sold out or front-only.
+    openUsable: seats.filter(ok).length,
+    furthestOpenBack: seats.filter(ok).length ? `${Math.round(Math.max(...seats.filter(ok).map((s) => (s.r - minRow) / rowSpan)) * 100)}%` : 'none',
+    grade: blocks.length ? blocks[0].grade : skipFrontRows > 0 ? `none together past the first ${skipFrontRows} rows` : 'none together outside the front 30%',
   };
 }
 
 // ---------- the run ----------
 const PLAN_SCHEMA = {
   type: 'object', additionalProperties: false,
-  required: ['askUser', 'movie', 'aliases', 'groupSize', 'runtimeMinutes', 'dolby', 'days', 'summary'],
+  required: ['askUser', 'movie', 'aliases', 'groupSize', 'runtimeMinutes', 'dolby', 'skipFrontRows', 'days', 'summary'],
   properties: {
     askUser: { type: 'string', description: 'Empty, unless the request cannot be acted on at all (e.g. no movie named). Then one short question.' },
     movie: { type: 'string', description: 'The official title as AMC would list it, as best you know it, e.g. "Behemoth!" for "behemoth", "Avengers: Doomsday" for "avengers".' },
@@ -769,6 +778,7 @@ const PLAN_SCHEMA = {
     groupSize: { type: 'integer', description: 'How many seats together, including the user.' },
     runtimeMinutes: { type: 'integer', description: 'Best estimate of the film runtime, 0 if unknown.' },
     dolby: { type: 'string', enum: ['required', 'preferred', 'neutral'] },
+    skipFrontRows: { type: 'integer', description: 'Usually 0: the normal rule, never the front 30% of rows. Only when the user explicitly accepts closer seats, the number of front rows they still rule out, e.g. 2 for "anything but the first two rows".' },
     summary: { type: 'string', description: 'Two short sentences. First, how you read their timeframe as exact dates, with weekdays, and which of those days the calendar rules out and why. Then what you will check. E.g. "Next week = Mon 12/21 to Sun 12/27. Mon-Tue you\'re away, Wed you land at 3:48 with Dinner? at 7:30, Thu is a party until late. Checking Dolby Fri 12/25 to Sun 12/27."' },
     days: {
       type: 'array', description: 'Candidate days, best day for a movie first (not date order), at most 5. Include at least 3 days when the timeframe allows, so the user has real choices.',
@@ -1278,8 +1288,8 @@ async function search() {
         live();
         batch.forEach((s, i) => {
           const seatsRead = reads[i];
-          const a = seatsRead.error ? null : analyze(seatsRead.seats, plan.groupSize || 1);
-          report.steps.push({ seatmap: s.id, seats: seatsRead.seats ? seatsRead.seats.length : 0, grade: a ? a.grade : undefined, error: seatsRead.error });
+          const a = seatsRead.error ? null : analyze(seatsRead.seats, plan.groupSize || 1, Math.max(0, Number(plan.skipFrontRows) || 0));
+          report.steps.push({ seatmap: s.id, seats: seatsRead.seats ? seatsRead.seats.length : 0, open: a ? a.openUsable : undefined, furthestOpenBack: a ? a.furthestOpenBack : undefined, grade: a ? a.grade : undefined, error: seatsRead.error });
           // End time is computed, not guessed: AMC's listed runtime (or the
           // plan's estimate) plus ~25 minutes of trailers after the listed start.
           const pageRt = parseRuntime(s.runtimeText);
@@ -1307,7 +1317,7 @@ async function search() {
     if (!cache.answer) {
       const forClaude = scanned.map(({ _pick, _end, ...rest }) => rest);
       cache.answer = await raced(`answer${convo.length}`, () => twice(() => askClaude(key, system,
-        `${asked}\n\nYour plan: ${JSON.stringify({ ...plan, askUser: undefined })}${cache.title ? `\n\nOn AMC the movie is listed as "${cache.title}": use that title.` : ''}\n\nCalendar around the checked days:\n${calendarOn ? calendarNear(calendar, checkedDays) || '(no events)' : '(not connected)'}\n\nWhat AMC showed (only showtimes inside the planned windows had their seat maps read; "best" lists the best blocks of ${plan.groupSize} seats together outside the front 30%):\n${JSON.stringify(forClaude)}\n\nEvery showtime listed at each theater and day that was checked (time, format from AMC's labels, [section label]):\n${JSON.stringify(listings)}\n\nDays in the plan that were NOT checked: ${notChecked.length ? `${notChecked.join(', ')} (${stopReason})` : 'none'}.${plan.dolby === 'required' ? ' Only Dolby showtimes had their seat maps read.' : ''}\n\nShowtimes that fit but whose seat maps were NOT opened, because better calendar fits that day already had great seats, or because AMC marks them nearly full or sold out (said in brackets): ${unopened.length ? unopened.join('; ') : 'none'}. You may mention one as a fallback, but say its seats weren't checked.\n\nGive the answer. Use only showtimeIds from the list above. "endsAt" is when they walk out (listed start + ~25 min of trailers + the runtime): use it for calendar fit and the 11:30pm rule. The user reads this at a glance on a phone: keep every field as short as its description says, and don't repeat in the note what the cards already show.`,
+        `${asked}\n\nYour plan: ${JSON.stringify({ ...plan, askUser: undefined })}${cache.title ? `\n\nOn AMC the movie is listed as "${cache.title}": use that title.` : ''}\n\nCalendar around the checked days:\n${calendarOn ? calendarNear(calendar, checkedDays) || '(no events)' : '(not connected)'}\n\nWhat AMC showed (only showtimes inside the planned windows had their seat maps read; "best" lists the best blocks of ${plan.groupSize} seats together ${Number(plan.skipFrontRows) > 0 ? `past the first ${plan.skipFrontRows} rows, as the user allowed` : 'outside the front 30%'}; "openUsable" counts open non-accessibility seats and "furthestOpenBack" is how far back the furthest one is):\n${JSON.stringify(forClaude)}\n\nEvery showtime listed at each theater and day that was checked (time, format from AMC's labels, [section label]):\n${JSON.stringify(listings)}\n\nDays in the plan that were NOT checked: ${notChecked.length ? `${notChecked.join(', ')} (${stopReason})` : 'none'}.${plan.dolby === 'required' ? ' Only Dolby showtimes had their seat maps read.' : ''}\n\nShowtimes that fit but whose seat maps were NOT opened, because better calendar fits that day already had great seats, or because AMC marks them nearly full or sold out (said in brackets): ${unopened.length ? unopened.join('; ') : 'none'}. You may mention one as a fallback, but say its seats weren't checked.\n\nGive the answer. Use only showtimeIds from the list above. "endsAt" is when they walk out (listed start + ~25 min of trailers + the runtime): use it for calendar fit and the 11:30pm rule. The user reads this at a glance on a phone: keep every field as short as its description says, and don't repeat in the note what the cards already show.`,
         ANSWER_SCHEMA, 'medium')));
     }
     live();
