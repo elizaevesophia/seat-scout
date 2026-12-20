@@ -70,16 +70,18 @@ export default {
   async fetch(request, env) {
     if (request.method !== 'POST') return err(404, 'not_found_error', 'Seat Scout proxy');
 
-    // Guessing codes: each address gets a few wrong tries an hour.
+    // Guessing codes: each address gets a few wrong tries an hour. A valid code
+    // always gets through, so someone whose phone kept sending an old code
+    // isn't locked out once they enter the new one.
     const ip = request.headers.get('cf-connecting-ip') || 'unknown';
     const badKey = `bad:${ip}:${hourKey()}`;
-    if ((Number(await env.SEATSCOUT.get(badKey)) || 0) >= BAD_CODES_PER_HOUR) {
-      return err(429, 'rate_limit_error', 'Too many wrong invite codes. Try again in an hour.');
-    }
     const code = (request.headers.get('x-seat-scout-code') || '').trim().toLowerCase();
     const friend = code.length >= MIN_CODE_LENGTH && /^[a-z0-9_-]+$/.test(code)
       ? await env.SEATSCOUT.get(`code:${code}`, 'json') : null;
     if (!friend || friend.active === false) {
+      if ((Number(await env.SEATSCOUT.get(badKey)) || 0) >= BAD_CODES_PER_HOUR) {
+        return err(429, 'rate_limit_error', 'Too many wrong invite codes. Try again in an hour.');
+      }
       await bump(env, badKey);
       return err(401, 'authentication_error', 'This invite code isn’t valid. Ask for a new one.');
     }

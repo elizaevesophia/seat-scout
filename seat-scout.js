@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.48';
+const VERSION = '1.49';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -630,11 +630,30 @@ async function addToCalendar(i) {
 }
 
 // ---------- Claude ----------
-async function getKey() {
-  if (Keychain.contains(KEY_NAME)) return Keychain.get(KEY_NAME);
+// Invite codes the server turned down. An old install script can put its
+// built-in code back into the keychain on every launch, so a rejected code is
+// remembered and never used again: the app asks for the new one instead.
+const REJECTED_NAME = 'seat_scout_rejected_codes';
+const normCode = (k) => String(k || '').trim().toLowerCase();
+function rejectedCodes() {
+  try { return Keychain.contains(REJECTED_NAME) ? JSON.parse(Keychain.get(REJECTED_NAME)) : []; } catch (e) { return []; }
+}
+function rejectCode(key) {
+  if (!isInviteCode(key)) return;
+  const r = rejectedCodes();
+  if (!r.includes(normCode(key))) Keychain.set(REJECTED_NAME, JSON.stringify([...r, normCode(key)].slice(-10)));
+  if (Keychain.contains(KEY_NAME) && normCode(Keychain.get(KEY_NAME)) === normCode(key)) Keychain.remove(KEY_NAME);
+}
+async function getKey(why) {
+  if (Keychain.contains(KEY_NAME)) {
+    const kept = Keychain.get(KEY_NAME);
+    if (!rejectedCodes().includes(normCode(kept))) return kept;
+    Keychain.remove(KEY_NAME);
+    why = why || 'Your invite code has been replaced. Paste the new code you were sent.';
+  }
   const a = new Alert();
-  a.title = 'One-time setup';
-  a.message = 'Paste your invite code, or your own Anthropic API key (platform.claude.com, API keys). It stays in this phone’s keychain.';
+  a.title = why ? 'New invite code needed' : 'One-time setup';
+  a.message = why || 'Paste your invite code, or your own Anthropic API key (platform.claude.com, API keys). It stays in this phone’s keychain.';
   a.addSecureTextField('Invite code or sk-ant-…');
   a.addAction('Save');
   a.addCancelAction('Cancel');
@@ -682,7 +701,11 @@ async function askClaudeOnce(key, system, user, schema, effort, fast) {
       speed: res.usage.speed || (fast ? 'fast?' : 'standard'), tokensIn: res.usage.input_tokens, tokensOut: res.usage.output_tokens });
   }
   if (res.type === 'error') {
-    if (res.error && res.error.type === 'authentication_error') Keychain.remove(KEY_NAME);
+    // A code the server turned down (or that keeps being turned down) is
+    // retired on this phone, so the next step asks for the new one.
+    if (res.error && (res.error.type === 'authentication_error' || /wrong invite codes/i.test(res.error.message || ''))) {
+      if (viaInvite) rejectCode(key); else Keychain.remove(KEY_NAME);
+    }
     throw new Error(`Claude: ${res.error ? res.error.message : 'error'}`);
   }
   if (res.stop_reason === 'refusal') throw new Error('Claude declined this request.');
@@ -1801,6 +1824,11 @@ async function search() {
     await draw();
   } catch (e) {
     if (String(e).includes(SUPERSEDED)) return; // a newer attempt owns the screen
+    // The invite code was turned down: ask for the new one right here, then carry on.
+    if (/invite code/i.test(String(e)) && isInviteCode(key) && rejectedCodes().includes(normCode(key))) {
+      const fresh = await getKey('That invite code isn’t valid anymore. Paste the new code you were sent.');
+      if (fresh && normCode(fresh) !== normCode(key)) { runCtx.key = fresh; return search(); }
+    }
     report.error = String(e);
     const lost = retryable(e);
     Object.assign(state, {
