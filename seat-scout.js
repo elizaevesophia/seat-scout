@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.52';
+const VERSION = '1.53';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -284,14 +284,53 @@ function watchNoteListings(list, movies, day, theater, now = Date.now()) {
   });
   return changed ? out : list;
 }
-// One line under each saved movie on the start screen.
-function watchLine(w, now = Date.now()) {
+// One line under each saved movie on the start screen. cat: what AMC's
+// Now Playing / Coming Soon lists say about it ({ now: true } or { release }).
+function watchLine(w, now = Date.now(), cat = null) {
   if (w.booked) return `On your calendar ${w.booked}`;
   if (w.playing && now - w.playing.at < 14 * 86400000) {
     const [, mo, d] = w.playing.day.split('-').map(Number);
     return `Playing: seen ${mo}/${d} at ${w.playing.theater.replace(/^AMC /, '')}`;
   }
+  if (cat && cat.now) return 'In theaters · tap to find seats';
+  if (cat && cat.release) return `Coming soon · ${releaseLabel(cat.release)}`;
+  if (cat && cat.soon) return 'Coming soon';
   return 'Tap to find seats';
+}
+// "Releases Friday, December 25", "Opens Jan 9, 2027" -> "2026-12-25" (the
+// next such date: a month already well past means next year), or ''.
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+function parseRelease(text, now = Date.now()) {
+  const m = /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s*(\d{4}))?/i.exec(String(text || ''));
+  if (!m) return '';
+  const mo = MONTHS.indexOf(m[1].toLowerCase()), d = Number(m[2]);
+  if (d < 1 || d > 31) return '';
+  const today = new Date(now);
+  let y = m[3] ? Number(m[3]) : today.getFullYear();
+  if (!m[3] && new Date(y, mo, d).getTime() < now - 60 * 86400000) y += 1;
+  return `${y}-${String(mo + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+}
+function releaseLabel(day) {
+  const [, mo, d] = String(day).split('-').map(Number);
+  return mo && d ? `opens ${mo}/${d}` : '';
+}
+// Only when Claude can't be reached: "Hunger Games and Behemoth" -> two titles.
+// Titles AMC lists (known) are taken whole first, so "Pride and Prejudice" stays one.
+function splitTitles(text, known = []) {
+  let rest = String(text || '');
+  const found = [];
+  [...known].sort((a, b) => b.length - a.length).forEach((k) => {
+    const words = watchNorm(k).split(' ').filter(Boolean);
+    if (words.length < 2) return;
+    const re = new RegExp(`(^|[^a-z0-9])${words.join('[^a-z0-9]+')}(?=$|[^a-z0-9])`, 'i');
+    const m = re.exec(rest.normalize('NFD').replace(/[\u0300-\u036f]/g, ''));
+    if (m) { found.push(k); rest = `${rest.slice(0, m.index + m[1].length)} , ${rest.slice(m.index + m[0].length)}`; }
+  });
+  return [...found, ...splitPlain(rest)];
+}
+function splitPlain(text) {
+  return String(text || '').split(/\s*(?:,|;|\n|\s&\s|\s\+\s|\band\b|\balso\b)\s*/i)
+    .map((t) => t.replace(/^["“']|["”'.!]$/g, '').trim()).filter((t) => t.length >= 2);
 }
 // ---- watch end ----
 const watchPath = (fm) => fm.joinPath(fm.documentsDirectory(), 'Seat Scout watchlist.json');
@@ -322,7 +361,169 @@ function saveWatch(list) {
   }
 }
 // What the start screen shows.
-function watchView() { return loadWatch().map((w) => ({ title: w.title, sub: watchLine(w) })); }
+function watchView() { return loadWatch().map((w) => ({ title: w.title, sub: watchLine(w, Date.now(), catalogInfo(w.title)) })); }
+
+// ---------- in theaters & coming soon ----------
+// AMC's own Now Playing and Coming Soon pages, read in a hidden page on this
+// phone like any other AMC page, at most every CATALOG_FRESH_H hours. Shown
+// folded on the start screen, and given to Claude so "Hunger Games" resolves
+// to the film actually in (or coming to) theaters.
+const CATALOG_FRESH_H = 12;
+const CATALOG_URLS = {
+  now: [`${BASE}/movies?availability=NOW_PLAYING`, `${BASE}/movies`],
+  soon: [`${BASE}/movies?availability=COMING_SOON`, `${BASE}/movies/coming-soon`],
+};
+const catalogPath = () => { const fm = FileManager.local(); return fm.joinPath(fm.documentsDirectory(), 'seat-scout-catalog.json'); };
+let catalogMem = null, catalogBusy = null, catalogOpen = false, catalogStatus = '';
+function loadCatalog() {
+  if (catalogMem) return catalogMem;
+  try { const fm = FileManager.local(); if (fm.fileExists(catalogPath())) catalogMem = JSON.parse(fm.readString(catalogPath())); } catch (e) { /* none yet */ }
+  return catalogMem;
+}
+function saveCatalog(c) { catalogMem = c; try { FileManager.local().writeString(catalogPath(), JSON.stringify(c)); } catch (e) { /* kept in memory */ } }
+function catalogTitles() { const c = loadCatalog(); return c ? [...(c.now || []), ...(c.soon || [])].map((x) => x.title) : []; }
+function catalogInfo(title) {
+  const c = loadCatalog();
+  if (!c) return null;
+  if ((c.now || []).some((x) => sameMovie(x.title, title))) return { now: true };
+  const s = (c.soon || []).find((x) => sameMovie(x.title, title));
+  return s ? { soon: true, release: s.release } : null;
+}
+// The ---- catalog begin/end ---- block runs inside AMC's page (tested on a fixture).
+// ---- catalog begin ----
+const CATALOG_READER = function () {
+  var MOVIE = /\/movies\/([a-z0-9][a-z0-9-]*)(?:[\/?#]|$)/i;
+  var NOT_MOVIES = /^(coming-soon|now-playing|on-demand|all|search|genres?|imax|dolby|premium-formats?)$/;
+  var GENERIC = /^(movie info|more info|details|trailer|watch trailer|play trailer|buy tickets|get tickets|see all|see showtimes|showtimes|view showtimes|learn more|notify me|add to watchlist|watchlist|share)$/i;
+  if (/attention required|just a moment|access denied|forbidden/i.test(document.title)) return JSON.stringify({ blocked: true, title: document.title });
+  function slugOf(a) { var m = MOVIE.exec(a.getAttribute('href') || ''); var s = m ? m[1].toLowerCase() : ''; return s && !NOT_MOVIES.test(s) ? s : ''; }
+  function clean(t) {
+    t = String(t || '').replace(/\s+/g, ' ').trim()
+      .replace(/^(movie\s+)?poster\s*(for|of)?\s*:?\s*/i, '').replace(/\s+(movie\s+)?poster$/i, '').trim();
+    return t && t.length <= 100 && !GENERIC.test(t) && !/^\d/.test(t) ? t : '';
+  }
+  var byId = {}, order = [];
+  var links = document.querySelectorAll('a[href*="/movies/"]');
+  for (var i = 0; i < links.length; i++) {
+    var a = links[i], slug = slugOf(a);
+    if (!slug) continue;
+    // The movie's card: the largest wrapper that holds links to this movie only.
+    var card = a;
+    for (var p = a.parentElement, k = 0; p && k < 6; p = p.parentElement, k++) {
+      var seen = {}, ls = p.querySelectorAll('a[href*="/movies/"]'), n = 0;
+      for (var j = 0; j < ls.length; j++) { var sj = slugOf(ls[j]); if (sj && !seen[sj]) { seen[sj] = 1; n++; } }
+      if (n > 1 || (p.innerText || '').length > 600) break;
+      card = p;
+    }
+    var e = byId[slug];
+    if (!e) { e = byId[slug] = { slug: slug, url: a.href || a.getAttribute('href'), names: [], text: '' }; order.push(slug); }
+    var h = card.querySelector('h1,h2,h3,h4');
+    if (h) e.names.push(h.innerText);
+    e.names.push(a.innerText, a.getAttribute('aria-label'), a.getAttribute('title'));
+    var img = a.querySelector('img'); if (img) e.names.push(img.getAttribute('alt'));
+    var ct = (card.innerText || '').replace(/\s+/g, ' ').trim();
+    if (ct.length > e.text.length) e.text = ct.slice(0, 400);
+  }
+  var withIds = order.filter(function (s) { return /-\d+$/.test(s); });
+  var use = withIds.length >= 3 ? withIds : order;
+  var movies = use.map(function (slug) {
+    var e = byId[slug], title = '';
+    for (var q = 0; q < e.names.length && !title; q++) title = clean(e.names[q]);
+    if (!title) title = slug.replace(/-\d+$/, '').replace(/-/g, ' ').replace(/\b[a-z]/g, function (c) { return c.toUpperCase(); });
+    var rel = /(?:releas\w*|opens?|opening|in theat\w*|arrives?|coming)\s*(?:on\s+)?(?:[a-z]+day,?\s+)?((?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:,?\s*\d{4})?)/i.exec(e.text)
+      || /((?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:,?\s*\d{4})?)/i.exec(e.text);
+    var rt = /\b\d\s*hrs?(?:\s*\d{1,2}\s*min)?|\b\d{2,3}\s*min\b/i.exec(e.text);
+    return { title: title, slug: slug, url: e.url, releaseText: rel ? rel[1] : '', runtime: rt ? rt[0] : '' };
+  });
+  return JSON.stringify({ title: document.title, movies: movies });
+};
+// ---- catalog end ----
+async function readCatalogPage(wv, kind) {
+  let last = null;
+  for (const url of CATALOG_URLS[kind]) {
+    const rec = amcRecord('catalog', `${kind} ${url.replace(BASE, '')}`);
+    try {
+      await openPage(wv, url, rec);
+      await waitUntil(wv, `document.querySelectorAll('a[href*="/movies/"]').length > 3 || /attention required|just a moment|access denied|forbidden/i.test(document.title)`, 12000);
+      // AMC loads more movies as you scroll, or behind a "Load more" button.
+      let count = -1;
+      for (let k = 0; k < 8; k++) {
+        const n = await withTimeout(wv.evaluateJavaScript(`(function(){var b=[].slice.call(document.querySelectorAll('button,a')).filter(function(x){return /^(load|show|view|see) more/i.test((x.innerText||'').trim());});b.forEach(function(x){try{x.click();}catch(e){}});window.scrollTo(0,document.body.scrollHeight);return document.querySelectorAll('a[href*="/movies/"]').length+(b.length?0.5:0);})()`, false), 5000, 'Scrolling AMC');
+        if (n === count) break;
+        count = n;
+        await sleep(900);
+      }
+      const r = await pageEval(wv, `(${CATALOG_READER.toString()})()`);
+      if (r.blocked) { amcDone(rec, 'bot check'); throw new Error('AMC showed a bot check'); }
+      amcDone(rec, (r.movies || []).length ? 'ok' : 'empty', { movies: (r.movies || []).length });
+      if ((r.movies || []).length >= 3) return r.movies;
+      last = r.movies || [];
+    } catch (e) {
+      amcDone(rec, `error: ${String(e.message || e).slice(0, 100)}`);
+      if (/bot check/.test(String(e))) throw e;
+    }
+  }
+  return last || [];
+}
+// Titles from theater listings already read this session: a fallback for "now".
+function titlesFromListings() {
+  const seen = new Set();
+  Object.values(cache.showtimes || {}).forEach((g) => (g.showtimes || []).forEach((x) => x.movie && seen.add(x.movie)));
+  return [...seen].sort().map((title) => ({ title }));
+}
+async function refreshCatalog(force = false) {
+  const c = loadCatalog();
+  if (!force && c && Date.now() - c.at < CATALOG_FRESH_H * 3600000 && ((c.now || []).length || (c.soon || []).length)) return c;
+  if (catalogBusy) return catalogBusy;
+  catalogBusy = (async () => {
+    const [now, soon] = await Promise.all(['now', 'soon'].map((k) => withPage((wv) => readCatalogPage(wv, k)).catch((e) => ({ error: String(e.message || e) }))));
+    const nowList = Array.isArray(now) && now.length ? now : titlesFromListings();
+    const nowKeys = new Set(nowList.map((x) => x.slug || watchNorm(x.title)));
+    const soonList = (Array.isArray(soon) ? soon : [])
+      .filter((x) => !nowKeys.has(x.slug) && !nowList.some((y) => watchNorm(y.title) === watchNorm(x.title)))
+      .map((x) => ({ ...x, release: parseRelease(x.releaseText) }))
+      .sort((a, b) => (a.release || '9999').localeCompare(b.release || '9999'));
+    const err = [now, soon].map((x) => x && x.error).filter(Boolean)[0] || '';
+    if (!nowList.length && !soonList.length) throw new Error(err || 'AMC’s movie pages came back empty');
+    const fresh = { at: Date.now(), now: nowList, soon: soonList, partial: err || (!Array.isArray(now) || !now.length ? 'now from listings' : '') };
+    saveCatalog(fresh);
+    return fresh;
+  })();
+  try { return await catalogBusy; } finally { catalogBusy = null; }
+}
+function catalogView() {
+  const c = loadCatalog();
+  const list = loadWatch();
+  const on = (t) => watchFind(list, t) >= 0;
+  const row = (x, playing) => ({ t: x.title, on: on(x.title), playing,
+    sub: [playing ? String(x.runtime || '').toLowerCase() : releaseLabel(x.release) || (x.releaseText ? `opens ${x.releaseText}` : ''), on(x.title) ? 'on your list' : ''].filter(Boolean).join(' · ') });
+  const nowRows = c ? (c.now || []).map((x) => row(x, true)) : [];
+  const soonRows = c ? (c.soon || []).map((x) => row(x, false)) : [];
+  return { open: catalogOpen, now: nowRows, soon: soonRows, count: nowRows.length + soonRows.length,
+    status: catalogStatus || (c && catalogOpen ? `From AMC, ${Date.now() - c.at < 3600000 ? 'just now' : `${Math.round((Date.now() - c.at) / 3600000)}h ago`}${c.partial === 'now from listings' ? ' (now playing from theater listings)' : ''}` : '') };
+}
+async function toggleCatalog() {
+  catalogOpen = !catalogOpen;
+  const c = loadCatalog();
+  const stale = !c || Date.now() - c.at > CATALOG_FRESH_H * 3600000;
+  if (catalogOpen && stale) catalogStatus = 'Loading from AMC… (about 20 seconds)';
+  state.catalog = catalogView();
+  await draw();
+  if (catalogOpen && stale) await updateCatalog(true);
+}
+async function updateCatalog(force) {
+  try { await refreshCatalog(force); catalogStatus = ''; } catch (e) {
+    catalogStatus = `Couldn’t read AMC’s movie lists (${String(e.message || e).slice(0, 80)}). Tap the heading twice to try again.`;
+    report.catalogError = String(e);
+  }
+  if (state.catalog) { state.catalog = catalogView(); state.watch = watchView(); await draw(); }
+}
+async function catalogAdd(title) {
+  const list = loadWatch();
+  saveWatch(watchFind(list, title) >= 0 ? watchRemove(list, title) : watchAdd(list, title));
+  state.watch = watchView(); state.catalog = catalogView();
+  await draw();
+}
 
 // ---------- the screen you see ----------
 const SCREEN_HTML = `<!doctype html><html><head><meta charset="utf-8">
@@ -384,6 +585,9 @@ a.btn.sel{border-color:var(--red);color:var(--redText)}
 .alts a{padding:10px 15px;border-radius:99px;border:1px solid var(--red);color:var(--text);text-decoration:none;font-weight:650;font-size:15px}
 .wl a.rm{color:var(--muted);font-size:15px;padding:6px 4px 6px 12px;border:0;flex:none}
 .wl .hint{color:var(--muted);font-size:14px;padding:4px 2px}
+a.cathead{display:block;margin:22px 0 4px;padding:12px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line);color:var(--text);text-decoration:none;font-weight:750;font-size:16px}
+.wl a.rm.on{color:var(--redText)}
+.rk.wl a.addm{display:inline-block;border:0;padding:12px 2px 4px;margin:0;color:var(--redText);text-decoration:none;font-weight:700;font-size:15px}
 .wbtn{display:inline-block;margin:0 0 14px;padding:8px 14px;border-radius:99px;border:1px solid #3a3a3a;color:var(--text);text-decoration:none;font-weight:650;font-size:15px}
 .wbtn.on{border-color:var(--red);color:var(--redText)}
 .chk{margin:0;padding-left:18px;color:var(--muted);font-size:14px}.chk li{margin:3px 0}
@@ -475,7 +679,27 @@ function render(s){
       var t=el('div','w');t.appendChild(el('div','t',w.title));t.appendChild(el('div','s',w.sub));go.appendChild(t);
       row.appendChild(go);row.appendChild(btn('rm','✕','seatscout://unwatch/'+i));wl.appendChild(row);
     });
+    wl.appendChild(btn('addm','+ Add movies','seatscout://watchadd'));
     m.appendChild(wl);
+  }
+  if(s.catalog){
+    var cg=s.catalog;
+    m.appendChild(btn('cathead',(cg.open?'▾ ':'▸ ')+'In theaters & coming soon'+(cg.count?' · '+cg.count:''),'seatscout://catalog'));
+    if(cg.open){
+      if(cg.status)m.appendChild(el('div','note',cg.status));
+      [['Now playing · tap for seats',cg.now],['Coming soon · tap + to save',cg.soon]].forEach(function(sec){
+        if(!sec[1]||!sec[1].length)return;
+        label(m,sec[0]);
+        var cl=el('div','rk wl');
+        sec[1].forEach(function(x){
+          var row=el('div','x'),go=btn('',null,x.playing?'seatscout://ask/'+encodeURIComponent(x.t):'seatscout://cadd/'+encodeURIComponent(x.t));
+          go.style.cssText='flex:1;min-width:0;border:0;padding:0';
+          var t=el('div','w');t.appendChild(el('div','t',x.t));if(x.sub)t.appendChild(el('div','s',x.sub));go.appendChild(t);
+          row.appendChild(go);row.appendChild(btn('rm'+(x.on?' on':''),x.on?'✓':'+','seatscout://cadd/'+encodeURIComponent(x.t)));cl.appendChild(row);
+        });
+        m.appendChild(cl);
+      });
+    }
   }
   if(s.readBack&&s.readBack.length){
     label(m,'How I read it · reply to change');
@@ -701,10 +925,13 @@ screen.shouldAllowRequest = (req) => {
   if (action === 'sharecancel') { state.shareSel = []; draw(); return false; }
   if (action === 'watchtoggle') { toggleWatchCurrent(); return false; }
   if (action === 'unwatch') { unwatch(Number(idx)); return false; }
+  if (action === 'watchadd') { askToAdd(); return false; }
+  if (action === 'catalog') { toggleCatalog(); return false; }
+  if (action === 'cadd') { let t = ''; try { t = decodeURIComponent(idx || ''); } catch (e) { /* bad link */ } if (t) catalogAdd(t); return false; }
   if (action === 'ask') {
     let text = '';
     try { text = decodeURIComponent(idx || '').trim(); } catch (e) { text = ''; }
-    if (text) (setup ? setupAnswer(text) : text === PERSONAL ? startPersonal() : watchCommand(text) ? watchTyped(watchCommand(text)) : startTurn(text));
+    if (text) (setup ? setupAnswer(text) : text === PERSONAL ? startPersonal() : handleMessage(text));
     return false;
   }
   const pick = picks[Number(idx)];
@@ -800,21 +1027,102 @@ async function unwatch(i) {
   state.watch = watchView();
   await draw();
 }
-// "add X to my list" / "remove X from my list": handled on the phone, no Claude call.
-async function watchTyped(cmd) {
-  const list = loadWatch();
-  if (cmd.action === 'add') {
-    const had = watchFind(list, cmd.title) >= 0;
-    saveWatch(watchAdd(list, cmd.title));
-    showWelcome();
-    state.note = had ? `“${cmd.title}” is already on your list.` : `Added “${cmd.title}”. Tap it below whenever you want seats.`;
-  } else {
-    const had = watchFind(list, cmd.title) >= 0;
-    saveWatch(watchRemove(list, cmd.title));
-    showWelcome();
-    state.note = had ? `Removed “${cmd.title}”.` : `“${cmd.title}” wasn’t on your list.`;
-  }
+// Every message is read first by a quick Claude call: is it a seat search, or
+// about the to-watch list (add, remove, what's on)? It also splits a message
+// into distinct, specific films ("Hunger Games and Behemoth" = two), matched
+// to AMC's own Now Playing / Coming Soon titles when they're known.
+const ROUTE_SCHEMA = {
+  type: 'object', additionalProperties: false, required: ['intent', 'movies', 'reply'],
+  properties: {
+    intent: { type: 'string', enum: ['search', 'add', 'remove', 'browse'] },
+    movies: { type: 'array', items: { type: 'string' }, description: 'For add/remove: each distinct film, one per entry. Empty for search and browse.' },
+    reply: { type: 'string', description: 'For add/remove/browse: a short confirmation, at most 12 words. Empty for search.' },
+  },
+};
+// Mid-conversation, only messages that sound like the list are read first, so
+// follow-ups like "what about Saturday?" go straight to the search.
+const LISTY = /\b(list|watch\s*list|to[-\s]?watch|save|add|remove|delete|later|remember|want to see|playing|coming( soon| out)?|out now|new movies?|opening)\b/i;
+async function routeMessage(text, forceAdd) {
+  const c = loadCatalog();
+  const lines = (xs, f) => xs.slice(0, 150).map(f).join('\n');
+  const catalogText = c ? `AMC Now Playing:\n${lines(c.now || [], (x) => `- ${x.title}`) || '(none)'}\n\nAMC Coming Soon:\n${lines(c.soon || [], (x) => `- ${x.title}${x.release ? ` (opens ${x.release})` : ''}`) || '(none)'}` : '(AMC’s lists not read yet: use your own knowledge of current and upcoming films)';
+  const list = loadWatch().map((w) => `- ${w.title}`).join('\n') || '(empty)';
+  const discussed = convo.length ? currentMovie() : '';
+  return askClaude(runCtx.key,
+    `You read messages typed into Seat Scout, an iPhone app that finds the best AMC seats for a movie and keeps a to-watch list. Today is ${stamp(new Date())}.`,
+    `Message: "${text}"${forceAdd ? '\n(Typed into the "Add movies" box: the intent is add.)' : ''}\n\nTo-watch list now:\n${list}\n\n${catalogText}${discussed ? `\n\nMovie being discussed: ${discussed}` : ''}
+
+Decide the intent:
+- search: they want showtimes or seats for one movie: a single title alone, or with who/when/where/format, or a follow-up about the current search.
+- add: they want films saved for later: add, save, remember, "want to see", "watch later", "put on my list"; or they just list two or more films with nothing about when, who or seats. "Add it/that/this" means the movie being discussed.
+- remove: take films off the list (seen it, not interested, remove, delete).
+- browse: they ask what's playing, out now, new, or coming soon.
+
+For add and remove, movies = each distinct, specific film, one per entry. "Hunger Games and Behemoth" is two films. Name each one precisely: its exact title from AMC's lists above when it's there; for a series or a shortened name, the film in theaters or coming soon, else the most recent one, by its full official title. Never merge two films into one or split one title into two ("Pride and Prejudice" is one). For remove, copy titles exactly from the to-watch list.`,
+    ROUTE_SCHEMA, 'low', 'route');
+}
+async function handleMessage(text, forceAdd = false) {
+  if (!runCtx) return;
+  if (!forceAdd && convo.length && !LISTY.test(text)) return startTurn(text);
+  const onWelcome = !convo.length;
+  state.sub = 'Reading that…';
+  if (onWelcome) Object.assign(state, { you: text, log: ['Reading that…'], note: '' });
   await draw();
+  let r = null;
+  try { r = await routeMessage(text, forceAdd); } catch (e) {
+    report.routeError = String(e);
+    // No Claude (no signal?): the clear cases still work on the phone.
+    const cmd = watchCommand(text);
+    if (cmd) r = { intent: cmd.action, movies: splitTitles(cmd.title, catalogTitles()), reply: '' };
+    else if (forceAdd) r = { intent: 'add', movies: splitTitles(text, catalogTitles()), reply: '' };
+  }
+  // The Add box always means add, whatever the reading.
+  if (forceAdd && (!r || r.intent !== 'add' || !(r.movies || []).length)) r = { intent: 'add', movies: (r && r.movies && r.movies.length) ? r.movies : splitTitles(text, catalogTitles()), reply: '' };
+  report.route = r;
+  state.sub = '';
+  if (!r || r.intent === 'search' || (/^(add|remove)$/.test(r.intent) && !(r.movies || []).length)) {
+    if (onWelcome) Object.assign(state, { you: '', log: [] });
+    if (forceAdd) { showWelcome(); state.note = 'Couldn’t tell which movies to add. Try titles separated by commas.'; return draw(); }
+    return startTurn(text);
+  }
+  let note = r.reply || '';
+  if (r.intent === 'add' || r.intent === 'remove') {
+    let list = loadWatch();
+    const changed = [], already = [];
+    for (const m of r.movies) {
+      const there = watchFind(list, m) >= 0;
+      if (r.intent === 'add') { if (there) already.push(m); else { list = watchAdd(list, m); changed.push(m); } }
+      else if (there) { list = watchRemove(list, m); changed.push(m); } else already.push(m);
+    }
+    saveWatch(list);
+    const and = (xs) => xs.map((x) => `“${x}”`).join(xs.length > 2 ? ', ' : ' and ');
+    note = r.intent === 'add'
+      ? [changed.length ? `Added ${and(changed)}.` : '', already.length ? `${and(already)} ${already.length > 1 ? 'were' : 'was'} already on your list.` : ''].filter(Boolean).join(' ')
+      : [changed.length ? `Removed ${and(changed)}.` : '', already.length ? `${and(already)} wasn’t on your list.` : ''].filter(Boolean).join(' ');
+  }
+  if (r.intent === 'browse') catalogOpen = true;
+  if (onWelcome) {
+    showWelcome();
+    state.note = note;
+    await draw();
+    if (r.intent === 'browse') { const c = loadCatalog(); if (!c || Date.now() - c.at > CATALOG_FRESH_H * 3600000) { catalogStatus = 'Loading from AMC… (about 20 seconds)'; state.catalog = catalogView(); await draw(); await updateCatalog(true); } }
+  } else {
+    // Keep the results on screen; just confirm at the top.
+    state.sub = note;
+    syncWatchState();
+    await draw();
+  }
+}
+async function askToAdd() {
+  const a = new Alert();
+  a.title = 'Add to your to-watch list';
+  a.message = 'One movie or several, any way you like: “Hunger Games and Behemoth”.';
+  a.addTextField('Movies');
+  a.addAction('Add');
+  a.addCancelAction('Cancel');
+  if ((await a.presentAlert()) === -1) return;
+  const text = a.textFieldValue(0).trim();
+  if (text) await handleMessage(text, true);
 }
 
 // ---------- Claude ----------
@@ -1497,6 +1805,9 @@ async function run() {
       showWelcome();
       await draw();
       markLaunch('ready for a message');
+      // Refresh AMC's Now Playing / Coming Soon in the background (at most every 12h).
+      const c = loadCatalog();
+      if (!c || Date.now() - c.at > CATALOG_FRESH_H * 3600000) updateCatalog(false).catch(() => {});
     }
     await closed;
     return;
@@ -1567,7 +1878,7 @@ async function setupQuestion() {
       sub: 'Welcome to Seat Scout', headline: 'Set it up, or just search?',
       note: `Just search: checks all ${THEATERS.length} Manhattan AMCs and doesn’t read your calendar. Personalize: 5 quick questions plus calendar access, so picks fit your schedule and where you’ll be. You can switch later.`,
       placeholder: 'Or type “skip”…', options: [], checked: [], alternatives: [{ label: QUICK, ask: QUICK }, { label: PERSONAL, ask: PERSONAL }], altLabel: ' ', log: [],
-      past: [], you: '', done: false, reload: false, debug: false, startOver: false, watch: null,
+      past: [], you: '', done: false, reload: false, debug: false, startOver: false, watch: null, catalog: null,
     });
     return draw();
   }
@@ -1575,7 +1886,7 @@ async function setupQuestion() {
   Object.assign(state, {
     sub: `Setup ${setup.i + 1} of ${SETUP_QUESTIONS.length}`, headline: s.q, note: s.hint,
     placeholder: 'Type your answer…', options: [], checked: [], alternatives: [{ label: 'Skip setup, just search', ask: QUICK }], altLabel: ' ', log: [],
-    past: [], you: '', done: false, reload: false, debug: false, startOver: false, watch: null,
+    past: [], you: '', done: false, reload: false, debug: false, startOver: false, watch: null, catalog: null,
   });
   await draw();
 }
@@ -1615,7 +1926,7 @@ function showWelcome() {
     placeholder: 'Movie, who, when…', debug: false, options: [], checked: [], alternatives: [], ranked: [], readBack: [],
     examples: ['Dune in 70mm, best seats, I’m flexible', 'Wicked with 2 friends Saturday night', 'Something in IMAX after work this week'],
     past: [], you: '', log: [], sub: '', done: false, reload: false, startOver: false,
-    watch: watchView(), watchMovie: '', watchOn: false,
+    watch: watchView(), catalog: catalogView(), watchMovie: '', watchOn: false,
   });
   if (!useCalendar()) {
     state.note = 'Checking all Manhattan AMCs, not using your calendar. Add who and when if it matters, e.g. “Wicked with 2 friends Saturday night”.';
@@ -1644,6 +1955,7 @@ async function startTurn(text) {
   state.past = convo.slice(0, -1).map((t) => ({ user: t.user, answer: t.answer ? t.answer.headline : '' }));
   state.you = text;
   state.watch = null;
+  state.catalog = null;
   state.sub = 'Works while Scriptable is open. If you leave, reopen Seat Scout to carry on.';
   state.startOver = true;
   return search('new message');

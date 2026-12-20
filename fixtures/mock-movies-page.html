@@ -1,0 +1,15 @@
+<!doctype html>
+<!-- Made-up movie list in the shape of a theater chain's "Coming Soon" page, for
+     testing the catalog reader. Not real AMC data or markup. -->
+<html><head><title>Coming Soon Movies | Mock</title></head><body>
+<nav><a href="/movies">Movies</a> <a href="/movies/coming-soon">Coming Soon</a> <a href="/movies?availability=NOW_PLAYING">Now Playing</a></nav>
+<main id="grid">
+  <div class="card"><a href="/movies/behemoth-80001"><img alt="Behemoth! Movie Poster" src="x.jpg"></a>
+    <div><h3><a href="/movies/behemoth-80001">Behemoth!</a></h3><p>Releases Friday, December 25</p><p>2 HR 11 MIN | R</p>
+    <a href="/movies/behemoth-80001/showtimes">Get Tickets</a> <a href="/movies/behemoth-80001#trailer">Trailer</a></div></div>
+  <div class="card"><a href="/movies/the-hunger-games-sunrise-on-the-reaping-80002"><img alt="Poster for The Hunger Games: Sunrise on the Reaping"></a>
+    <div><p>Opens Nov 20, 2026</p><a href="/movies/the-hunger-games-sunrise-on-the-reaping-80002">Movie Info</a></div></div>
+  <div class="card"><a href="/movies/pride-and-prejudice-80003" aria-label="Pride and Prejudice"></a><span>In Theatres Jan 9</span></div>
+</main>
+<button id="more" onclick="var g=document.getElementById('grid');g.insertAdjacentHTML('beforeend','<div class=card><a href=/movies/marty-supreme-80004><h3>Marty Supreme</h3></a><p>Coming February 6</p></div>');this.remove();">Load More</button>
+</body></html>

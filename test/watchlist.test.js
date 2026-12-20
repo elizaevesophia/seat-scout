@@ -7,7 +7,7 @@ const path = require('path');
 
 const src = fs.readFileSync(path.join(__dirname, '..', 'seat-scout.js'), 'utf8');
 const block = src.slice(src.indexOf('// ---- watch begin'), src.indexOf('// ---- watch end'));
-const W = new Function(`${block}\nreturn { watchCommand, sameMovie, watchAdd, watchRemove, watchNoteListings, watchLine };`)();
+const W = new Function(`${block}\nreturn { watchCommand, sameMovie, watchAdd, watchRemove, watchNoteListings, watchLine, parseRelease, releaseLabel, splitTitles };`)();
 
 test('typed adds and removes are recognised; searches are not', () => {
   assert.deepStrictEqual(W.watchCommand('add Dune to my list'), { action: 'add', title: 'Dune' });
@@ -51,4 +51,25 @@ test('listings mark saved movies as playing, soonest day kept', () => {
   assert.strictEqual(W.watchLine(sooner[0], now), 'Playing: seen 12/21 at Village 7');
   assert.strictEqual(W.watchLine({ title: 'x' }, now), 'Tap to find seats');
   assert.strictEqual(W.watchLine({ title: 'x', booked: '12/26' }, now), 'On your calendar 12/26');
+});
+
+test('release dates: next occurrence, explicit years kept', () => {
+  const now = new Date(2026, 11, 20, 12).getTime();
+  assert.strictEqual(W.parseRelease('Releases Friday, December 25', now), '2026-12-25');
+  assert.strictEqual(W.parseRelease('Opens Jan 9', now), '2027-01-09');
+  assert.strictEqual(W.parseRelease('Nov 20, 2026', now), '2026-11-20');
+  assert.strictEqual(W.parseRelease('Coming soon', now), '');
+  assert.strictEqual(W.releaseLabel('2027-01-09'), 'opens 1/9');
+});
+
+test('offline fallback splits a list of titles', () => {
+  assert.deepStrictEqual(W.splitTitles('Hunger Games and Behemoth'), ['Hunger Games', 'Behemoth']);
+  assert.deepStrictEqual(W.splitTitles('Dune, Wicked & Sinners'), ['Dune', 'Wicked', 'Sinners']);
+  assert.deepStrictEqual(W.splitTitles('marty supreme and pride and prejudice', ['Pride and Prejudice']), ['Pride and Prejudice', 'marty supreme']);
+});
+
+test('list lines say what AMC lists say', () => {
+  const now = new Date(2026, 11, 20, 12).getTime();
+  assert.strictEqual(W.watchLine({ title: 'x' }, now, { now: true }), 'In theaters · tap to find seats');
+  assert.strictEqual(W.watchLine({ title: 'x' }, now, { soon: true, release: '2026-12-25' }), 'Coming soon · opens 12/25');
 });
