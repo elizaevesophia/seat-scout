@@ -28,7 +28,7 @@ const BROAD_70MM = {
 };
 
 const WED = '2027-01-06', SAT = '2027-01-09';
-const day = (date, fit = 'good') => ({ date, fit, from: '00:00', to: '23:59' });
+const day = (date, fit = 'good', clashes = []) => ({ date, fit, clashes });
 
 // The same five showtimes for every plan: seat score as read from the map.
 const SHOWS = [
@@ -82,11 +82,29 @@ test('time priority: a great seat at a stretch hour loses to a good seat at an i
   assert.ok(late2 > prime2, `${late2} vs ${prime2}`);
 });
 
-test('the calendar window is a hard limit; a tight day costs more', () => {
-  assert.strictEqual(T.timeFit(ORDINARY, { date: WED, from: '19:30', to: '23:59' }, '19:00'), 'never');
+test('a firm calendar clash is a hard limit; a tight day costs more', () => {
+  const dinner = day(WED, 'good', [{ from: '17:30', to: '20:00', what: 'Dinner at 8', tentative: false }]);
+  assert.strictEqual(T.showCost(ORDINARY, dinner, { start: '19:00' }).fit, 'never');
   const easy = T.showCost(ORDINARY, day(WED, 'great'), { start: '19:00' }).cost;
   const tight = T.showCost(ORDINARY, day(WED, 'tight'), { start: '19:00' }).cost;
   assert.ok(tight > easy);
+});
+
+test('asked to check every showtime: a clash is read, named and ranked lower, not hidden', () => {
+  const dinner = day(WED, 'good', [{ from: '17:30', to: '20:00', what: 'Dinner at 8', tentative: false }]);
+  for (const plan of [{ ...ORDINARY, calendar: 'cost' }, { ...ORDINARY, depth: 'all' }]) {
+    const clashing = T.showCost(plan, dinner, { start: '19:00' });
+    assert.strictEqual(clashing.fit, 'ideal');
+    assert.strictEqual(clashing.clash, 'Dinner at 8');
+    assert.ok(clashing.cost > T.showCost(plan, day(WED), { start: '19:00' }).cost);
+  }
+});
+
+test('a tentative event is only ever a cost', () => {
+  const maybe = day(WED, 'good', [{ from: '17:30', to: '20:00', what: 'Dinner? at 8', tentative: true }]);
+  const c = T.showCost(ORDINARY, maybe, { start: '19:00' });
+  assert.strictEqual(c.fit, 'ideal');
+  assert.strictEqual(c.clash, 'Dinner? at 8');
 });
 
 // Seat maps: 10 rows x 10 seats, rows 0 (front) to 9.
