@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.28';
+const VERSION = '1.29';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -551,11 +551,12 @@ function noteCoverage(field) {
   const turn = convo[convo.length - 1];
   if (!turn) return;
   const c = turn.coverage || (turn.coverage = { ...ZERO_COVERAGE });
-  c[field] += 1;
+  c[field] = (c[field] || 0) + 1;
   noteAmcPages();
 }
 function noteAmcPages() {
-  const cov = convo.map((t) => t.coverage || ZERO_COVERAGE);
+  // Messages saved by an older version may lack newer fields: count those as 0.
+  const cov = convo.map((t) => ({ ...ZERO_COVERAGE, ...(t.coverage || {}) }));
   report.coverage = {
     thread: cov.reduce((a, c) => { const o = {}; Object.keys(ZERO_COVERAGE).forEach((k) => { o[k] = a[k] + c[k]; }); return o; }, { ...ZERO_COVERAGE }),
     perMessage: cov.map((c, i) => `${i + 1}: ${c.theaterDays} theater-days (${c.theaterDaysFailed} failed), ${c.showtimesFit} showtimes fit (${c.nearlyFullSkipped} nearly full and ${c.soldOutSkipped} sold out skipped), ${c.seatMapsChecked} seat maps checked (${c.seatMapsReused} reused, ${c.seatMapsFailed} failed)`),
@@ -598,7 +599,7 @@ async function getShowtimes(wv, theater, day) {
   // each followed by its showtimes. Every showtime belongs to the movie and the
   // format label seen most recently above it. Labels may be text, image alt
   // text, or an icon's accessible name, in any capitalization.
-  await waitUntil(wv, `document.querySelectorAll('a[href*="/showtimes/"]').length > 0 || /attention required|just a moment|access denied|forbidden/i.test(document.title) || /no showtimes have been announced/i.test((document.body && document.body.innerText) || '')`, 10000);
+  await waitUntil(wv, `document.querySelectorAll('a[href*="/showtimes/"]').length > 0 || /attention required|just a moment|access denied|forbidden/i.test(document.title) || /no showtimes (have been announced|found|available|scheduled)/i.test((document.body && document.body.innerText) || '')`, 10000);
   await sleep(800);
   const r = await pageEval(wv, `(function () {
     var FORMATS = ${JSON.stringify(FORMAT_RULES)};
@@ -617,7 +618,7 @@ async function getShowtimes(wv, theater, day) {
       var title = document.title;
       if (/attention required|just a moment|access denied|forbidden/i.test(title)) return { blocked: true, title: title };
       // A day AMC hasn't scheduled yet: nothing showing, and that's an answer, not a failure.
-      if (/no showtimes have been announced/i.test((document.body && document.body.innerText) || '')) return { notAnnounced: true, title: title, showtimes: [], runtimes: {}, headings: [] };
+      if (/no showtimes (have been announced|found|available|scheduled)/i.test((document.body && document.body.innerText) || '')) return { notAnnounced: true, title: title, showtimes: [], runtimes: {}, headings: [] };
       var out = [], movies = {}, runtimes = {};
       var curSlug = '', curMovie = '', curFmt = [], curLabel = '';
       var all = document.body.getElementsByTagName('*');
@@ -1241,12 +1242,12 @@ async function search() {
           found: shows.length, inWindow: inWindow.length, fit: fits.length,
           listed: shows.map((s) => `${s.start} ${s.formats.join('/') || 'standard'}${s.section ? ` [${s.section}]` : ''}${s.avail ? ` (${s.avail})` : ''}`),
           moviesOnPage: shows.length ? undefined : got.headings, error: got.error,
-          note: got.notAnnounced ? 'AMC has not announced showtimes for this day yet' : undefined,
+          note: got.notAnnounced ? 'AMC lists no showtimes at all for this day yet (not on sale yet)' : undefined,
         };
         listings.push(listing);
         report.steps.push(listing);
         const dolbyNote = plan.dolby === 'required' ? `, ${fits.length} Dolby` : '';
-        state.log.push(`${label} · ${short(theater)}: ${shows.length ? `${inWindow.length} of ${shows.length} showtimes fit${dolbyNote}` : got.notAnnounced ? 'no showtimes announced yet' : 'not showing it'}`);
+        state.log.push(`${label} · ${short(theater)}: ${shows.length ? `${inWindow.length} of ${shows.length} showtimes fit${dolbyNote}` : got.notAnnounced ? 'no showtimes on AMC yet' : 'not showing it'}`);
         // Calendar fit: closest to the day's ideal start, at the more convenient
         // theater (each step down the theater list counts like 45 minutes).
         for (const s of fits) {
