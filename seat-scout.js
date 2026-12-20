@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.42';
+const VERSION = '1.43';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -575,7 +575,13 @@ async function withPage(fn) {
   const wv = freePages.pop() || (await new Promise((r) => waitingForPage.push(r)));
   try { return await fn(wv); } finally {
     const next = waitingForPage.shift();
-    if (next) next(wv); else freePages.push(wv);
+    if (next) next(wv);
+    else {
+      freePages.push(wv);
+      // An idle page is emptied, so AMC's own scripts (tracking, logging) don't
+      // keep running in the background, or fail noisily when Scriptable closes.
+      wv.loadHTML('<html></html>').catch(() => {});
+    }
   }
 }
 
@@ -629,6 +635,10 @@ function noteAmcPages() {
 async function openPage(wv, url) {
   countAmcPage(url);
   await withTimeout(wv.loadURL(url), 30000, 'Loading AMC');
+  // AMC's scripts log their own failures (an identity or logging request cut
+  // off when the page is left), which Scriptable shows as "Errors Logged" on
+  // closing. They're the website's, not Seat Scout's: keep them quiet.
+  try { await withTimeout(wv.evaluateJavaScript('try{console.error=console.warn=function(){};}catch(e){}', false), 3000, 'quiet'); } catch (e) { /* not worth stopping for */ }
 }
 
 // Returns every showtime on the page, for every movie, so a listing loaded once
