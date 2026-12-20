@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.34';
+const VERSION = '1.35';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -1127,7 +1127,7 @@ async function search() {
     const preferences = await loadPreferences();
     if (calendarOn && /\(your neighborhood/i.test(preferences)) await say('Tip: fill in Home and Work in Files › iCloud Drive › Scriptable › “Seat Scout preferences.md” for better picks.');
     live();
-    const quickNote = skipCalendar && useCalendar() ? '\n\n## This search (overrides the above where they disagree)\n- The user asked to ignore their calendar. You are not given it: assume they are free at any time. Drop every rule that depends on the calendar or their schedule: calendar conflicts, the workday, weekday 4:30pm starts, weekend mornings, no late show straight from work, and choosing days by how the calendar flows. Keep the seat rules, seats together and the 11:30pm end unless they lift those too.\n- Home and work in the preferences still help pick a convenient theater, but only as a tiebreaker.\n- Never mention the calendar, conflicts or "free evenings".\n- If they ask to look further out, go weeks or months ahead as far as AMC has listings.' : calendarOn ? '' : '\n\n## Quick start (overrides the above where they disagree)\n- The calendar is NOT connected: you know nothing about the user\'s schedule. Assume they are free; skip every rule that depends on calendar events, and never mention the calendar, conflicts or "free evenings".\n- Home and work are unknown: treat all theaters as equally convenient and pick on seats, format and time.\n- With no day named, prefer evenings (6-9pm starts) and weekend afternoons, soonest first; give options on different days.';
+    const quickNote = skipCalendar && useCalendar() ? '\n\n## This search (overrides the above where they disagree)\n- The user asked to ignore their calendar. You are not given it: assume they are free at any time. Drop every rule that depends on the calendar or their schedule: calendar conflicts, the workday, weekday 4:30pm starts, weekend mornings, no late show straight from work, and choosing days by how the calendar flows. Keep the seat rules and seats together. Also drop the 11:30pm end and every other time-of-day preference when they say "any time", mention time preferences, or name only specific times to avoid ("no 6am or 2:30am" means every other start time is fine).\n- Home and work in the preferences still help pick a convenient theater, but only as a tiebreaker.\n- Never mention the calendar, conflicts or "free evenings".\n- If they ask to look further out, go weeks or months ahead as far as AMC has listings.' : calendarOn ? '' : '\n\n## Quick start (overrides the above where they disagree)\n- The calendar is NOT connected: you know nothing about the user\'s schedule. Assume they are free; skip every rule that depends on calendar events, and never mention the calendar, conflicts or "free evenings".\n- Home and work are unknown: treat all theaters as equally convenient and pick on seats, format and time.\n- With no day named, prefer evenings (6-9pm starts) and weekend afternoons, soonest first; give options on different days.';
     const system = `You plan movie outings for one person in New York, using their preferences${calendarOn ? ' and calendar' : ''}. Today is ${stamp(now)}.\n\n${preferences}${quickNote}\n\n${JUDGING}`;
     const seenFormats = knownFormats();
     const theaterList = THEATERS.map((t) => {
@@ -1138,7 +1138,7 @@ async function search() {
     if (!cache.plan) {
       await step('Working out when you could go… (up to a minute)');
       cache.plan = await raced(`plan${convo.length}`, () => twice(() => askClaude(key, system,
-        `${asked}\n\nTheaters:\n${theaterList}\n\nCalendar, next ${LOOKAHEAD_DAYS} days:\n${calendarOn ? calendar || '(no events)' : '(not connected)'}\n\nPlan which days and start-time windows to check on AMC. The user often abbreviates or misstates titles: give the official title as AMC would list it, plus aliases. If the user named one specific day, plan just that day. Otherwise think about which days are genuinely good for a movie, not just open: a free evening with room on both sides beats one squeezed between plans, before an early morning, or after a late night or travel. Order the days best first. With no date named, look from today through the next couple of weeks. Skip days the calendar rules out. If a format is required, only list theaters that have shown it (when known). In "why", say briefly what makes the day good or tight. Seat Scout itself skips seat maps for showtimes AMC labels nearly full or sold out. If the user requires a format (70mm, IMAX...), set "format" so only those showtimes are checked. If they want the best seats anywhere or ask to check everything, set checkAll and list every day in their range (up to 21). Seat Scout reads seat maps most-promising first and stops once it has enough good options; it reports exactly what it didn't read. Set noSkipping only when they ask to read what was skipped. Don't promise anything beyond that.`,
+        `${asked}\n\nTheaters:\n${theaterList}\n\nCalendar, next ${LOOKAHEAD_DAYS} days:\n${calendarOn ? calendar || '(no events)' : '(not connected)'}\n\nPlan which days and start-time windows to check on AMC. The user often abbreviates or misstates titles: give the official title as AMC would list it, plus aliases. The user's words in this conversation override every default in the preferences: if they name times to avoid, every other start time is allowed, with no default time limits added on top. If the user named one specific day, plan just that day. Otherwise think about which days are genuinely good for a movie, not just open: a free evening with room on both sides beats one squeezed between plans, before an early morning, or after a late night or travel. Order the days best first. With no date named, look from today through the next couple of weeks. Skip days the calendar rules out. If a format is required, only list theaters that have shown it (when known). In "why", say briefly what makes the day good or tight. Seat Scout skips seat maps for showtimes AMC marks Sold Out, and reads "Almost Full" ones later than the rest. If the user requires a format (70mm, IMAX...), set "format" so only those showtimes are checked. If they want the best seats anywhere or ask to check everything, set checkAll and list every day in their range (up to 21). Seat Scout reads seat maps most-promising first and stops once it has enough good options; it reports exactly what it didn't read. Set noSkipping only when they ask to read what was skipped. Don't promise anything beyond that.`,
         PLAN_SCHEMA, 'medium')));
     }
     const plan = cache.plan;
@@ -1248,6 +1248,7 @@ async function search() {
       if (slot.length) v += (open(slot) - 0.25) * 6;
       if (!same.length && !slot.length && room.length) v += (open(room) - 0.25) * 4;
       if (!plan.checkAll) v -= c.rank / 90;             // calendar fit still counts in normal searches
+      if (c.avail === 'Nearly full') v -= 1.5;          // AMC says Almost Full: fewer seats, not none
       return v;
     }
     const roomOf = (c) => `${c.theater.slug}|${(c.formats || []).join('/') || 'standard'}`;
@@ -1384,9 +1385,10 @@ async function search() {
         // theater (each step down the theater list counts like 45 minutes).
         for (const s of fits) {
           noteCoverage('showtimesFit');
-          // AMC already says it's (nearly) full: don't load its seat map.
-          if (s.avail === 'Sold out' || (s.avail && !plan.noSkipping)) {
-            noteCoverage(s.avail === 'Sold out' ? 'soldOutSkipped' : 'nearlyFullSkipped');
+          // Sold Out is final: no seat map. "Almost Full" can still hold a good
+          // seat (especially for one person), so it is read, just later.
+          if (s.avail === 'Sold out') {
+            noteCoverage('soldOutSkipped');
             unopened.push(`${label} ${prettyTime(s.start)} ${theater.name} (AMC marks it ${s.avail.toLowerCase()}; seats not checked)`);
             continue;
           }
@@ -1406,7 +1408,7 @@ async function search() {
     const notReadList = unopened.filter((u) => / \(not read:/.test(u));
     const notRead = notReadList.length, skippedFull = unopened.length - notRead;
     const complete = !notRead && !notChecked.length;
-    const coverageLine = `Read ${scanned.length} of ${scanned.length + unopened.length} matching showtimes${skippedFull ? ` (${skippedFull} skipped: AMC marks them nearly full or sold out)` : ''}${notChecked.length ? `; ${notChecked.length} planned day${notChecked.length === 1 ? '' : 's'} not checked (${notChecked.map((d) => d.slice(5).replace('-', '/')).join(', ')})` : ''}${complete ? ': all of them' : ''}.`;
+    const coverageLine = `Read ${scanned.length} of ${scanned.length + unopened.length} matching showtimes${skippedFull ? ` (${skippedFull} skipped: AMC marks them sold out)` : ''}${notChecked.length ? `; ${notChecked.length} planned day${notChecked.length === 1 ? '' : 's'} not checked (${notChecked.map((d) => d.slice(5).replace('-', '/')).join(', ')})` : ''}${scanned.length && complete && !skippedFull ? ': all of them' : ''}.`;
 
     await step(`Read ${mapsOpened} seat map${mapsOpened === 1 ? '' : 's'}. Choosing…`);
     if (!cache.answer) {
