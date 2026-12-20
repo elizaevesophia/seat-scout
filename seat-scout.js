@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.41';
+const VERSION = '1.42';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -51,8 +51,22 @@ const PREVIEWS_MIN = 25;
 const SEAT_MAP_FRESH_MIN = 5;
 const PICK_FRESH_MIN = 2;
 const LISTINGS_FRESH_MIN = 15;
-// Seat geometry: same numbers as seat-scout on the Mac.
-const P = { idealDepth: 0.5, minDepth: 0.3, backPenalty: 0.3, edgePenalty: 0.35, depthWeight: 0.65, centerWeight: 0.35 };
+// Seat geometry. A seat map gives rows and columns, not distances, so the
+// room is modeled on a typical auditorium, in screen widths (W): front row
+// ~0.45 W from the screen, back row ~1.6 W (where the screen fills ~36° of
+// view, THX's figure for the farthest seat), seats spanning ~1.2 W side to side.
+// From that, two angles grade a seat, as cinema design does:
+//   - how much of your view the screen fills (horizontal field of view):
+//     ideal ~40-52° (about 2/3 back, where THX and sound engineers calibrate);
+//     for IMAX/70mm, where filling your view is the point, ~46-62°. Much wider
+//     means craning your neck and scanning the screen; narrower, a small picture.
+//   - how far off-axis you sit (angle from your seat to the screen's center):
+//     under ~12° is as good as center, ~30° is noticeable but fine, and 45° is
+//     the classic limit of tolerable distortion (SMPTE EG-18). So an edge seat
+//     half-way back (~30°) is Good, while the same edge in row B (~47°) is Poor.
+const P = { minDepth: 0.3, frontDist: 0.45, backDist: 1.6, halfRoom: 0.6,
+  fov: { standard: [40, 52], immersive: [46, 62] }, farLoss: 0.02, nearLoss: 0.025,
+  axisFree: 12, axisFine: 30, axisLimit: 45, distWeight: 0.6 };
 
 // Copy of the seat-picker preferences (2026-12-15). If a file named
 // "Seat Scout preferences.md" exists in Scriptable's iCloud folder, that is used instead.
@@ -109,7 +123,7 @@ Be thoughtful, not rule-based. An empty slot is not automatically a good time. A
 const JUDGING = `How to judge:
 - Seat Scout has already applied the hard limits: only showtimes at times the plan allows, in the required format, were read; seat blocks are N seats together, open, never accessibility seats, and follow the plan's front-row rule.
 - Each read showtime has a "value": its best seat score (0-1) minus the costs of its time ("timeFit"), its day ("dayFit") and its theater, weighted by this search's priority. Higher is better. It already encodes the tradeoffs the plan decided: start from it.
-- Seat grades: Great = about 40-65% of the way back and in the central half; Good = 40-85% back and not at the far edge; Poor = the rest (closer, the very back, or the far edge). With frontRows "fine", Great starts 30% back and Good 20%. A block with "front": true is in the front 30% of rows.
+- Seat grades come from two viewing angles: how much of your view the screen fills (ideal about 40-52°, around two-thirds back; 46-62° for IMAX/70mm, which are made to fill your view) and how far off-axis the seat is (under ~12° is as good as center, ~30° is fine, 45° is the limit of tolerable distortion). Great = both near ideal; Good = both fine (an edge seat half-way back is Good); Poor = too close, too far, or too far to the side for its distance. Each block's "view" says its angles. A block with "front": true is in the front 30% of rows.
 - A showtime with "clash" overlaps that calendar event; it was read only because the user asked to see every showtime (or the event is tentative), and its value already counts the clash. If you recommend it, headsUp names the clash.
 - Then weigh what "value" can't see, like a person would: how the day flows on the calendar, tentative events, where they're coming from and going, recliners, Dolby when it matters. Don't put an option above one with clearly higher value unless one of those decides it; then "fit" says why.
 - Choose the day thoughtfully, not just the first open one. A good day: free with room on both sides, nothing early the next morning, not the day after a late night or travel, not wedged between plans.
@@ -779,8 +793,8 @@ function analyze(seats, groupSize, front = {}) {
   if (!seats || !seats.length) return null;
   const policy = ['never', 'stretch', 'fine'].includes(front.policy) ? front.policy : 'never';
   const rowsOut = Math.max(0, Number(front.rowsOut) || 0);
-  const minD = policy === 'fine' ? 0.15 : P.minDepth, idealD = policy === 'fine' ? 0.4 : P.idealDepth;
-  const greatFrom = policy === 'fine' ? 0.3 : 0.4, goodFrom = policy === 'fine' ? 0.2 : 0.4;
+  // Closer is better for a format made to fill your view, or for someone who likes it close.
+  const [fovLo, fovHi] = front.immersive || policy === 'fine' ? P.fov.immersive : P.fov.standard;
   const rows = seats.map((s) => s.r), cols = seats.map((s) => s.c);
   const rowOrder = [...new Set(rows)].sort((a, b) => a - b);
   const minRow = Math.min(...rows), rowSpan = Math.max(1, Math.max(...rows) - minRow);
@@ -801,13 +815,9 @@ function analyze(seats, groupSize, front = {}) {
       if (policy === 'never' && depth < P.minDepth) continue;
       const mid = (blk[0].c + blk[blk.length - 1].c) / 2;
       const off = Math.abs(mid - center) / half;
-      let d;
-      if (depth < minD) d = 0.2 * depth / minD;
-      else if (depth <= idealD) { const t = (idealD - depth) / (idealD - minD); d = 1 - 0.8 * t * t; }
-      else d = 1 - P.backPenalty * (depth - idealD) / (1 - idealD);
-      const c = 1 - P.edgePenalty * Math.pow(Math.min(1, off), 1.5);
-      const score = (P.depthWeight * d + P.centerWeight * c) / (P.depthWeight + P.centerWeight);
-      const grade = depth >= greatFrom && depth <= 0.65 && off <= 0.5 ? 'Great' : depth >= goodFrom && depth <= 0.85 && off <= 0.8 ? 'Good' : 'Poor';
+      const { fov, axis, d, a } = seatView(depth, off, fovLo, fovHi);
+      const score = Math.min(P.distWeight * d + (1 - P.distWeight) * a, Math.min(d, a) + 0.3);
+      const grade = d >= 0.9 && a >= 0.9 ? 'Great' : d >= 0.7 && a >= 0.7 ? 'Good' : 'Poor';
       const rowName = blk[0].n.replace(/\d+$/, '');
       const nums = blk.map((s) => Number((/\d+$/.exec(s.n) || [])[0])).sort((x, y) => x - y);
       blocks.push({
@@ -817,6 +827,7 @@ function analyze(seats, groupSize, front = {}) {
         type: blk[0].k,
         back: `${Math.round(depth * 100)}%`,
         offCenter: `${Math.round(off * 100)}%`,
+        view: `screen fills ~${fov}° of view, ${axis}° off-axis`,
         front: depth < P.minDepth || undefined,
         grade, score: Math.round(score * 100) / 100,
       });
@@ -838,6 +849,19 @@ function analyze(seats, groupSize, front = {}) {
     furthestOpenBack: seats.filter(ok).length ? `${Math.round(Math.max(...seats.filter(ok).map((s) => (s.r - minRow) / rowSpan)) * 100)}%` : 'none',
     grade: blocks.length ? blocks[0].grade : none,
   };
+}
+
+// How a seat sees the screen, from how far back (0 = front row, 1 = back) and
+// how far to the side (0 = center, 1 = the end of the widest row) it is.
+function seatView(depth, off, fovLo, fovHi) {
+  const dist = P.frontDist + depth * (P.backDist - P.frontDist); // in screen widths
+  const fov = (2 * Math.atan(0.5 / dist) * 180) / Math.PI;
+  const axis = (Math.atan((off * P.halfRoom) / dist) * 180) / Math.PI;
+  const d = Math.max(0, fov > fovHi ? 1 - P.nearLoss * (fov - fovHi) : fov < fovLo ? 1 - P.farLoss * (fovLo - fov) : 1);
+  const a = axis <= P.axisFree ? 1
+    : axis <= P.axisFine ? 1 - 0.25 * (axis - P.axisFree) / (P.axisFine - P.axisFree)
+    : Math.max(0, 0.75 - 0.45 * (axis - P.axisFine) / (P.axisLimit - P.axisFine));
+  return { fov: Math.round(fov), axis: Math.round(axis), d, a };
 }
 
 // This search's tradeoffs, from the plan. Each showtime costs something for
@@ -1397,7 +1421,7 @@ async function search() {
       const seatsRead = await seatsFor(c, freshMin);
       const was = scanned.findIndex((x) => x.showtimeId === c.id);
       if (was >= 0) scanned.splice(was, 1); // read again: replace the older result
-      const a = seatsRead.error ? null : analyze(seatsRead.seats, plan.groupSize || 1, front);
+      const a = seatsRead.error ? null : analyze(seatsRead.seats, plan.groupSize || 1, { ...front, immersive: /imax|70\s*mm/i.test(`${(c.formats || []).join(' ')} ${c.section || ''} ${plan.format || ''}`) });
       report.steps.push({ seatmap: c.id, seats: seatsRead.seats ? seatsRead.seats.length : 0, open: a ? a.openUsable : undefined, furthestOpenBack: a ? a.furthestOpenBack : undefined, grade: a ? a.grade : undefined, error: seatsRead.error });
       // End time is computed, not guessed: AMC's listed runtime (or the
       // plan's estimate) plus ~25 minutes of trailers after the listed start.

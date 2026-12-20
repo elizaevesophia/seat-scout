@@ -10,7 +10,7 @@ const path = require('path');
 const src = fs.readFileSync(path.join(__dirname, '..', 'seat-scout.js'), 'utf8');
 const line = (re) => src.match(re)[0];
 const block = src.slice(src.indexOf('// ---- tradeoffs begin'), src.indexOf('// ---- tradeoffs end'));
-const T = new Function(`${line(/const P = .*;/)}\n${line(/const mins = .*;/)}\n${block}\nreturn { analyze, timeFit, showCost, valueOf };`)();
+const T = new Function(`${line(/const P = \{[\s\S]*?\};/)}\n${line(/const mins = .*;/)}\n${block}\nreturn { analyze, timeFit, showCost, valueOf, seatView };`)();
 
 // Plans as the planning step is told to write them (PLANNING in seat-scout.js).
 const ORDINARY = {
@@ -170,4 +170,35 @@ test('no seats: says sold out, or "no open seat" for one person, never "together
 
 test('a Poor seat does not outrank a Good one with similar geometry', () => {
   assert.ok(T.valueOf(0.86, 0.05, 'Good') > T.valueOf(0.87, 0.05, 'Poor'));
+});
+
+// Seat grading by viewing angles (research: THX ~36° from the farthest seat,
+// ~2/3 back where sound is calibrated, 45° off-axis as the distortion limit).
+const grade1 = (rows, cols, r, c, immersive = false) => {
+  const seats = [];
+  for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++)
+    seats.push({ r: y, c: x, n: `${String.fromCharCode(65 + y)}${x + 1}`, a: y === r && x === c, k: 'standard' });
+  return T.analyze(seats, 1, { policy: 'stretch', immersive }).best[0];
+};
+
+test('an edge seat half-way back is Good, not Poor', () => {
+  assert.strictEqual(grade1(21, 25, 10, 0).grade, 'Good');
+});
+
+test('the same edge seat near the front is Poor: the off-axis angle is what matters', () => {
+  assert.strictEqual(grade1(21, 25, 2, 0).grade, 'Poor');
+});
+
+test('dead center about two-thirds back is Great', () => {
+  assert.strictEqual(grade1(21, 25, 14, 12).grade, 'Great');
+});
+
+test('IMAX/70mm: closer center seats grade higher than in a standard room', () => {
+  const std = grade1(21, 25, 6, 12), imax = grade1(21, 25, 6, 12, true);
+  assert.ok(imax.score > std.score, `${imax.score} vs ${std.score}`);
+  assert.strictEqual(imax.grade, 'Great');
+});
+
+test('the far back row center is Good: a smaller picture, but straight on', () => {
+  assert.strictEqual(grade1(21, 25, 20, 12).grade, 'Good');
 });
