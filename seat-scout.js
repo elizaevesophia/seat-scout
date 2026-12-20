@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.30';
+const VERSION = '1.31';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -41,6 +41,9 @@ const FORMAT_RULES = [
 const LOOKAHEAD_DAYS = 60;
 const MAX_SEATMAPS_PER_DAY = 8;
 const MAX_SEATMAPS = 24;
+// "Check them all": every showtime that fits is opened, up to this many seat maps
+// per message (AMC page loads add up; follow-ups reuse what was read).
+const MAX_SEATMAPS_ALL = 60;
 const PREVIEWS_MIN = 25;
 // Seat geometry: same numbers as seat-scout on the Mac.
 const P = { idealDepth: 0.5, minDepth: 0.3, backPenalty: 0.3, edgePenalty: 0.35, depthWeight: 0.65, centerWeight: 0.35 };
@@ -213,6 +216,7 @@ form button{font:600 16px -apple-system,system-ui,sans-serif;padding:0 16px;bord
 a.cal{flex:none;width:52px;padding:12px 0;font-size:18px}
 a.sh{flex:none;padding:12px 14px}
 .chk{margin:0 0 12px;padding-left:20px;color:#4d5d58;font-size:15px}.chk li{margin:2px 0}
+.rk{margin:0 0 14px}.rk a,.rk div{display:block;padding:9px 0;border-bottom:1px solid rgba(128,128,128,.25);color:inherit;text-decoration:none;font-size:15px}
 .alts{display:flex;flex-wrap:wrap;gap:8px;margin:4px 0 16px}.alts a{padding:9px 14px;border-radius:99px;border:1px solid #00463c;color:#00463c;text-decoration:none;font-weight:600;font-size:15px}
 .warn{margin-top:6px;font-size:15px;color:#8a4b00}
 .done a.dbg{background:none;color:#7b8a85;font-size:13px;font-weight:400;text-decoration:underline;padding:4px 0}
@@ -278,6 +282,7 @@ function render(s){
     r.appendChild(btn('b alt sh','Share','seatscout://share/'+i));
     c.appendChild(r);m.appendChild(c);
   });
+  if(s.ranked&&s.ranked.length){m.appendChild(el('div','f','Every seat map checked, best first (tap to reserve):'));var rl=el('div','rk');s.ranked.forEach(function(x){rl.appendChild(x.i!=null?btn('',x.t,'seatscout://reserve/'+x.i):el('div',null,x.t));});m.appendChild(rl);}
   if(s.checked&&s.checked.length){var ul=el('ul','chk');s.checked.forEach(function(x){ul.appendChild(el('li',null,x));});m.appendChild(el('div','f','Checked:'));m.appendChild(ul);}
   if(s.note)m.appendChild(el('div','note',s.note));
   if(s.alternatives&&s.alternatives.length){
@@ -770,7 +775,7 @@ function analyze(seats, groupSize, skipFrontRows = 0) {
 // ---------- the run ----------
 const PLAN_SCHEMA = {
   type: 'object', additionalProperties: false,
-  required: ['askUser', 'movie', 'aliases', 'groupSize', 'runtimeMinutes', 'dolby', 'skipFrontRows', 'days', 'summary'],
+  required: ['askUser', 'movie', 'aliases', 'groupSize', 'runtimeMinutes', 'dolby', 'format', 'checkAll', 'skipFrontRows', 'days', 'summary'],
   properties: {
     askUser: { type: 'string', description: 'Empty, unless the request cannot be acted on at all (e.g. no movie named). Then one short question.' },
     movie: { type: 'string', description: 'The official title as AMC would list it, as best you know it, e.g. "Behemoth!" for "behemoth", "Avengers: Doomsday" for "avengers".' },
@@ -778,10 +783,12 @@ const PLAN_SCHEMA = {
     groupSize: { type: 'integer', description: 'How many seats together, including the user.' },
     runtimeMinutes: { type: 'integer', description: 'Best estimate of the film runtime, 0 if unknown.' },
     dolby: { type: 'string', enum: ['required', 'preferred', 'neutral'] },
+    format: { type: 'string', description: 'Empty unless the user requires one projection format. Then a short word from AMC\'s format labels, e.g. "70mm", "IMAX", "Laser", "Dolby". Only showtimes in that format are checked.' },
+    checkAll: { type: 'boolean', description: 'True only when the user asks to check every showtime / all seat maps / be exhaustive. Then every showtime in the windows has its seat map read and the user sees every result ranked. Otherwise false.' },
     skipFrontRows: { type: 'integer', description: 'Usually 0: the normal rule, never the front 30% of rows. Only when the user explicitly accepts closer seats, the number of front rows they still rule out, e.g. 2 for "anything but the first two rows".' },
     summary: { type: 'string', description: 'Two short sentences. First, how you read their timeframe as exact dates, with weekdays, and which of those days the calendar rules out and why. Then what you will check. E.g. "Next week = Mon 12/21 to Sun 12/27. Mon-Tue you\'re away, Wed you land at 3:48 with Dinner? at 7:30, Thu is a party until late. Checking Dolby Fri 12/25 to Sun 12/27."' },
     days: {
-      type: 'array', description: 'Candidate days, best day for a movie first (not date order), at most 5. Include at least 3 days when the timeframe allows, so the user has real choices.',
+      type: 'array', description: 'Candidate days, best day for a movie first (not date order), at most 5. With checkAll, every day in the range the user gave, up to 21. Include at least 3 days when the timeframe allows, so the user has real choices.',
       items: {
         type: 'object', additionalProperties: false,
         required: ['date', 'earliestStart', 'idealStart', 'latestStart', 'theaters', 'why'],
@@ -1091,7 +1098,7 @@ async function search() {
   const asked = conversationSoFar();
   // A reload redoes this message's search: count its thoroughness afresh.
   turn.coverage = { ...ZERO_COVERAGE };
-  Object.assign(state, { headline: '', note: '', options: [], checked: [], alternatives: [], altLabel: '', log: [], done: false, reload: true, debug: true });
+  Object.assign(state, { headline: '', note: '', options: [], ranked: [], checked: [], alternatives: [], altLabel: '', log: [], done: false, reload: true, debug: true });
   picks = [];
   await draw();
 
@@ -1119,7 +1126,7 @@ async function search() {
     if (!cache.plan) {
       await step('Working out when you could go… (up to a minute)');
       cache.plan = await raced(`plan${convo.length}`, () => twice(() => askClaude(key, system,
-        `${asked}\n\nTheaters:\n${theaterList}\n\nCalendar, next ${LOOKAHEAD_DAYS} days:\n${calendarOn ? calendar || '(no events)' : '(not connected)'}\n\nPlan which days and start-time windows to check on AMC. The user often abbreviates or misstates titles: give the official title as AMC would list it, plus aliases. If the user named one specific day, plan just that day. Otherwise think about which days are genuinely good for a movie, not just open: a free evening with room on both sides beats one squeezed between plans, before an early morning, or after a late night or travel. Order the days best first. With no date named, look from today through the next couple of weeks. Skip days the calendar rules out. If a format is required, only list theaters that have shown it (when known). In "why", say briefly what makes the day good or tight. Seat Scout itself skips seat maps for showtimes AMC labels nearly full or sold out; don't promise anything else about which shows get checked.`,
+        `${asked}\n\nTheaters:\n${theaterList}\n\nCalendar, next ${LOOKAHEAD_DAYS} days:\n${calendarOn ? calendar || '(no events)' : '(not connected)'}\n\nPlan which days and start-time windows to check on AMC. The user often abbreviates or misstates titles: give the official title as AMC would list it, plus aliases. If the user named one specific day, plan just that day. Otherwise think about which days are genuinely good for a movie, not just open: a free evening with room on both sides beats one squeezed between plans, before an early morning, or after a late night or travel. Order the days best first. With no date named, look from today through the next couple of weeks. Skip days the calendar rules out. If a format is required, only list theaters that have shown it (when known). In "why", say briefly what makes the day good or tight. Seat Scout itself skips seat maps for showtimes AMC labels nearly full or sold out. If the user requires a format (70mm, IMAX...), set "format" so only those showtimes are checked. If they ask to check everything, set checkAll and list every day in their range (up to 21): every showtime in the windows is then opened, up to ${MAX_SEATMAPS_ALL} seat maps per message. Don't promise anything beyond that.`,
         PLAN_SCHEMA, 'medium')));
     }
     const plan = cache.plan;
@@ -1246,7 +1253,9 @@ async function search() {
         }
         const shows = got.showtimes.filter(isMovie);
         const inWindow = shows.filter((s) => mins(s.start) >= mins(day.earliestStart) && mins(s.start) <= mins(day.latestStart));
-        const fits = plan.dolby === 'required' ? inWindow.filter(isDolby) : inWindow;
+        const wantFormat = norm(plan.format || '');
+        const inFormat = (x) => !wantFormat || norm(`${(x.formats || []).join(' ')} ${x.section || ''}`).includes(wantFormat);
+        const fits = (plan.dolby === 'required' ? inWindow.filter(isDolby) : inWindow).filter(inFormat);
         const listing = {
           day: day.date, theater: theater.slug, movie: shows.length ? shows[0].movie : undefined,
           found: shows.length, inWindow: inWindow.length, fit: fits.length,
@@ -1278,9 +1287,11 @@ async function search() {
       // 2. Seat maps for the best-fitting showtimes first, a few at a time.
       //    Go further down the list only while none of them has great seats.
       let opened = 0, greatToday = false, goodToday = 0;
-      const dayCap = Math.min(candidates.length, MAX_SEATMAPS_PER_DAY);
-      while (opened < dayCap && !greatToday && mapsOpened < MAX_SEATMAPS) {
-        const batch = candidates.slice(opened, Math.min(opened + POOL_SIZE, dayCap, opened + MAX_SEATMAPS - mapsOpened));
+      // "Check them all" opens every showtime that fits, without stopping at the first great seats.
+      const mapLimit = plan.checkAll ? MAX_SEATMAPS_ALL : MAX_SEATMAPS;
+      const dayCap = plan.checkAll ? candidates.length : Math.min(candidates.length, MAX_SEATMAPS_PER_DAY);
+      while (opened < dayCap && (plan.checkAll || !greatToday) && mapsOpened < mapLimit) {
+        const batch = candidates.slice(opened, Math.min(opened + POOL_SIZE, dayCap, opened + mapLimit - mapsOpened));
         opened += batch.length;
         mapsOpened += batch.length;
         await step(`Seat maps: ${batch.map((s) => `${prettyTime(s.start)} ${short(s.theater)}`).join(' · ')}…`);
@@ -1309,7 +1320,7 @@ async function search() {
       for (const s of candidates.slice(opened)) unopened.push(`${label} ${prettyTime(s.start)} ${s.theater.name}`);
 
       if (new Set(scanned.filter(isGood).map((x) => x.day)).size >= 3) { stopReason = 'stopped early: already had good options on 3 different days'; break; }
-      if (mapsOpened >= MAX_SEATMAPS) { stopReason = 'stopped: seat-map limit reached'; break; }
+      if (mapsOpened >= (plan.checkAll ? MAX_SEATMAPS_ALL : MAX_SEATMAPS)) { stopReason = 'stopped: seat-map limit reached'; break; }
     }
     const notChecked = plan.days.map((d) => d.date).filter((d) => !checkedDays.includes(d));
 
@@ -1346,7 +1357,19 @@ async function search() {
     const rank = (c) => ({ Great: 0, Good: 0, Poor: 1 })[c.option.view ? c.option.view.grade : 'Poor'];
     cards.sort((a, b) => rank(a) - rank(b));
     for (const c of cards) { picks.push(c.pick); state.options.push(c.option); }
-    turn.answer = { headline: answer.headline, note: answer.note, options: state.options.map(optText) };
+    // "Check them all": every seat map read, best seats first, each tappable to Reserve.
+    if (plan.checkAll) {
+      const all = scanned.map((x) => ({ x, b: x.seats && x.seats.best && x.seats.best[0] }));
+      all.sort((p, q) => (q.b ? q.b.score : -1) - (p.b ? p.b.score : -1));
+      state.ranked = all.map(({ x, b }) => {
+        const when = `${x.day.replace(/ \(.*\)$/, '')} ${x.listedStart}${x.formats && x.formats.length ? ` ${x.formats.join('/')}` : ''}`;
+        if (!b) return { t: `${when}: ${x.seats && x.seats.grade ? x.seats.grade : 'seats not read'}` };
+        picks.push({ ...x._pick, seats: b.ids });
+        return { t: `${b.grade} · ${when} · ${b.seats} (${b.back} back)`, i: picks.length - 1 };
+      });
+    }
+    turn.answer = { headline: answer.headline, note: answer.note, options: state.options.map(optText),
+      ranked: (state.ranked || []).slice(0, 12).map((r) => r.t) };
     Object.assign(state, { headline: answer.headline, note: answer.note, altLabel: '', checked: answer.checked || [], alternatives: answer.alternatives || [], log: [], sub: '', done: true, reload: false, debug: true });
     await draw();
   } catch (e) {

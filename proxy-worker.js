@@ -27,7 +27,7 @@ const BAD_CODES_PER_HOUR = 10;      // per internet address, then locked out for
 const EFFORTS = ['low', 'medium', 'high'];
 // The answer formats Seat Scout asks for (the top-level fields of each schema).
 const SCHEMAS = [
-  'aliases,askUser,days,dolby,groupSize,movie,runtimeMinutes,skipFrontRows,summary',
+  'aliases,askUser,checkAll,days,dolby,format,groupSize,movie,runtimeMinutes,skipFrontRows,summary',
   'title,why',
   'alternatives,checked,headline,note,options',
 ];
