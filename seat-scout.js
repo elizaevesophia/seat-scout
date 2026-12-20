@@ -1623,16 +1623,17 @@ async function search(trigger = 'unknown') {
     let outsideTimes = 0; // showtimes of the movie at hours this search rules out
     const short = (t) => t.name.replace('AMC ', '');
 
-    async function listingsFor(day, theater) {
+    async function listingsFor(day, theater, prefetch = false) {
       const ck = `${theater.slug}|${day.date}`;
-      noteCoverage('theaterDays');
+      // A prefetch is counted when its day is actually used, not twice.
+      if (!prefetch) noteCoverage('theaterDays');
       const keptL = cache.showtimes[ck];
       if (keptL && Date.now() - (keptL.at || 0) < LISTINGS_FRESH_MIN * 60000) return keptL;
       try {
         cache.showtimes[ck] = { ...(await shared(`L${ck}`, () => twice(() => withPage((wv) => getShowtimes(wv, theater, day.date))))), at: Date.now() };
         return cache.showtimes[ck];
       } catch (e) {
-        noteCoverage('theaterDaysFailed');
+        if (!prefetch) noteCoverage('theaterDaysFailed');
         if (!retryable(e)) throw e;
         // One slow theater doesn't sink the search: skip it and say so.
         return { failed: String(e.message || e), showtimes: [], runtimes: {}, headings: [] };
@@ -1720,7 +1721,8 @@ async function search(trigger = 'unknown') {
       const was = scanned.findIndex((x) => x.showtimeId === c.id);
       if (was >= 0) scanned.splice(was, 1); // read again: replace the older result
       const a = seatsRead.error ? null : analyze(seatsRead.seats, plan.groupSize || 1, { ...front, immersive: /imax|70\s*mm/i.test(`${(c.formats || []).join(' ')} ${c.section || ''} ${plan.format || ''}`) });
-      report.steps.push({ seatmap: c.id, seats: seatsRead.seats ? seatsRead.seats.length : 0, open: a ? a.openUsable : undefined, furthestOpenBack: a ? a.furthestOpenBack : undefined, grade: a ? a.grade : undefined, error: seatsRead.error });
+      // Named, because maps in a batch finish in any order.
+      report.steps.push({ seatmap: c.id, show: `${c.label} ${prettyTime(c.start)} ${short(c.theater)}${c.avail ? ` (AMC: ${c.avail})` : ''}`, s: sinceSearch(), seats: seatsRead.seats ? seatsRead.seats.length : 0, open: a ? a.openUsable : undefined, furthestOpenBack: a ? a.furthestOpenBack : undefined, grade: a ? a.grade : undefined, error: seatsRead.error });
       // End time is computed, not guessed: AMC's listed runtime (or the
       // plan's estimate) plus ~25 minutes of trailers after the listed start.
       const pageRt = parseRuntime(c.runtimeText);
@@ -1788,7 +1790,7 @@ async function search(trigger = 'unknown') {
       // Start loading the next day's listings while this day's seat maps are read.
       const nextDay = plan.days[di + 1];
       if (nextDay) nextDay.theaters.map((slug) => THEATERS.find((t) => t.slug === slug)).filter(Boolean)
-        .forEach((t) => listingsFor(nextDay, t).catch(() => {}));
+        .forEach((t) => listingsFor(nextDay, t, true).catch(() => {}));
       if (results.length && results.every((g) => g.failed)) {
         throw new Error(`Couldn't load AMC's listings for ${label} (${results[0].failed}).`);
       }
