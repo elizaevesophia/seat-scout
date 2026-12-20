@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.33';
+const VERSION = '1.34';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -39,7 +39,6 @@ const FORMAT_RULES = [
   ['Standard', '^(digital|standard)\\b'],
 ];
 const LOOKAHEAD_DAYS = 60;
-const MAX_SEATMAPS_PER_DAY = 8;
 const MAX_SEATMAPS = 24;
 // "Check them all": every showtime that fits is opened, up to this many seat maps
 // per message (AMC page loads add up; follow-ups reuse what was read).
@@ -97,7 +96,7 @@ Be thoughtful, not rule-based. An empty slot is not automatically a good time. A
 `;
 
 const JUDGING = `How to judge, from the user's own playbook:
-- Hard limits: never the front 30% of rows, no accessibility seats, available seats only, N seats together.
+- Hard limits: never the front 30% of rows (unless the plan's frontRows is "allowed": the user lifted it), no accessibility seats, available seats only, N seats together. The plan reflects what the user lifted in this conversation; it wins over these defaults.
 - Seat grades are precomputed per showtime: Great = 40-65% of the way back and in the central half; Good = 40-85% back and not at the far edge; Poor = everything else that passes the hard limits (30-40% back, the very back, or the far edge). The screen shows the grade as a colored tag and always ranks Great above Good above Poor.
 - Weigh the whole option: seat grade first, then the strong preferences (over by 11:30pm, seats together), then convenience (where they're coming from and going), recliners, Dolby when it matters. Trade off like a person would: a Great seat at a slightly less convenient theater beats a Good seat around the corner; a Good seat that ends at 11:50 does not beat a Great seat tomorrow at 7.
 - Choose the day thoughtfully, not just the first open one. A good day for a movie: a free evening or afternoon with room on both sides, nothing early the next morning, not the day after a late night or travel, not wedged between plans. A day that is technically free but packed, or right before an early start, is a worse day even with great seats. Tentative ("?") events count for a little.
@@ -1386,7 +1385,7 @@ async function search() {
         for (const s of fits) {
           noteCoverage('showtimesFit');
           // AMC already says it's (nearly) full: don't load its seat map.
-          if (s.avail) {
+          if (s.avail === 'Sold out' || (s.avail && !plan.noSkipping)) {
             noteCoverage(s.avail === 'Sold out' ? 'soldOutSkipped' : 'nearlyFullSkipped');
             unopened.push(`${label} ${prettyTime(s.start)} ${theater.name} (AMC marks it ${s.avail.toLowerCase()}; seats not checked)`);
             continue;
