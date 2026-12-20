@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.44';
+const VERSION = '1.45';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -248,7 +248,7 @@ header{position:sticky;top:0;z-index:2;background:var(--bg);padding:calc(14px + 
 main{padding:18px 16px calc(96px + env(safe-area-inset-bottom))}
 .past{border-left:3px solid var(--red);padding:1px 0 1px 11px;margin:0 0 14px;font-size:15px}
 .past .u{font-weight:650}.past .a{color:var(--muted);margin-top:2px}
-.head{font-weight:850;font-size:26px;line-height:1.12;letter-spacing:-.01em;margin:6px 0 8px}
+.head{scroll-margin-top:84px;font-weight:850;font-size:26px;line-height:1.12;letter-spacing:-.01em;margin:6px 0 8px}
 .note{color:var(--muted);font-size:15px;margin:0 0 16px}
 .label{font-size:12px;font-weight:800;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);margin:22px 0 8px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;margin:0 0 12px}
@@ -381,6 +381,11 @@ function render(s){
   if(s.startOver&&s.done)ln.appendChild(btn('','Start over with a new movie','seatscout://reset'));
   if(s.debug)ln.appendChild(btn('','Copy debug report','seatscout://debug'));
   if(ln.childNodes.length)m.appendChild(ln);
+  // When the answer arrives, jump to it (its headline, just under the header),
+  // instead of leaving the reader at the bottom where the progress steps were.
+  var arrived=s.done&&!window.__wasDone&&((s.options&&s.options.length)||s.headline);
+  window.__wasDone=!!s.done;
+  if(arrived){var h=m.querySelector('.head');if(h)h.scrollIntoView({block:'start'});else window.scrollTo(0,0);}
 }
 ${END_SCRIPT}</body></html>`;
 
