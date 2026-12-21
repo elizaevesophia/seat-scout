@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.64';
+const VERSION = '1.65';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -862,7 +862,7 @@ const SCREEN_HTML = `<!doctype html><html><head><meta charset="utf-8">
 :root{--bg:#0a0a0a;--card:#161616;--line:#2a2a2a;--text:#f5f5f5;--muted:#a3a3a3;--red:#e1252f;--redText:#ff5a60;--amber:#f0b35a}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 body{font:17px/1.45 -apple-system,system-ui,sans-serif;margin:0;background:var(--bg);color:var(--text)}
-.top{display:flex;align-items:center;gap:12px}
+.hrow{display:flex;align-items:center;gap:12px}
 #home{display:none;margin:-4px 0 2px;padding:5px 12px;border-radius:99px;border:1px solid #3a3a3a;color:var(--text);text-decoration:none;font-weight:700;font-size:15px}
 header{position:sticky;top:0;z-index:2;background:var(--bg);padding:calc(14px + env(safe-area-inset-top)) 18px 12px;border-bottom:1px solid var(--line)}
 .brand{font-weight:900;font-size:15px;letter-spacing:.14em;text-transform:uppercase;display:flex;align-items:center;gap:8px}
@@ -932,20 +932,28 @@ a.cathead{display:block;margin:22px 0 4px;padding:12px 0;border-top:1px solid va
 @keyframes pulse{from{opacity:.35}to{opacity:1}}
 .links{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:22px}
 .links a{color:var(--muted);font-size:14px;text-decoration:underline;text-underline-offset:3px}
-form{position:fixed;left:0;right:0;bottom:0;display:flex;gap:8px;padding:10px 12px calc(10px + env(safe-area-inset-bottom));background:rgba(10,10,10,.94);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);border-top:1px solid var(--line)}
+form{position:fixed;left:0;right:0;bottom:0;display:flex;flex-wrap:wrap;gap:8px;padding:10px 12px calc(10px + env(safe-area-inset-bottom));background:rgba(10,10,10,.94);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);border-top:1px solid var(--line)}
 form input{flex:1;font:17px -apple-system,system-ui,sans-serif;padding:12px 14px;border-radius:12px;border:1px solid #3a3a3a;background:#141414;color:var(--text);min-width:0}
 form input:focus{outline:none;border-color:var(--red)}
+#qh{flex-basis:100%;color:var(--muted);font-size:14px;line-height:1.3;padding:0 2px}
+#qh b{color:var(--text)}
 form button{font:700 16px -apple-system,system-ui,sans-serif;padding:0 18px;border:0;border-radius:12px;background:var(--red);color:#fff}
-</style></head><body><header><div class="top"><a id="home" href="seatscout://home">‹ Home</a><div class="brand"><i></i>Seat Scout</div></div><div id="sub"></div><div id="bar"></div></header><main id="m"></main>
-<form id="f"><input id="q" autocomplete="off" enterkeyhint="send" placeholder="What do you want to see?"><button>Send</button></form>
+</style></head><body><header><div class="hrow"><a id="home" href="seatscout://home">‹ Home</a><div class="brand"><i></i>Seat Scout</div></div><div id="sub"></div><div id="bar"></div></header><main id="m"></main>
+<form id="f"><div id="qh" hidden></div><input id="q" autocomplete="off" enterkeyhint="send" placeholder="What do you want to see?"><button>Send</button></form>
 <script>
 document.getElementById('f').addEventListener('submit',function(e){
   e.preventDefault();
   var q=document.getElementById('q'),v=q.value.trim();
   if(!v)return;
-  q.value='';q.blur();
+  q.value='';q.blur();document.getElementById('qh').hidden=true;
   location.href='seatscout://ask/'+encodeURIComponent(v);
 });
+// A to-watch title goes in the box so you can add who, when or where first.
+function pickWatch(t){
+  var q=document.getElementById('q'),h=document.getElementById('qh');
+  h.textContent='';h.appendChild(el('b',null,t));h.appendChild(document.createTextNode(': add who, when or where, then Send. Or just Send.'));h.hidden=false;
+  q.value=t+', ';q.focus();try{q.setSelectionRange(q.value.length,q.value.length);}catch(e){}
+}
 function el(tag, cls, text){var e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e;}
 function btn(cls, text, href){var a=el('a',cls,text);a.href=href;return a;}
 function pips(g){var p=el('span','pips');for(var i=0;i<3;i++)p.appendChild(el('i'));var w=el('span','grade g'+g);w.appendChild(p);return w;}
@@ -1005,11 +1013,12 @@ function render(s){
     m.appendChild(ex);
   }
   if(s.watch){
-    label(m,'To watch'+(s.watch.length?' · tap to find seats':''));
+    label(m,'To watch'+(s.watch.length?' · tap, add details, Send':''));
     var wl=el('div','rk wl');
     if(!s.watch.length)wl.appendChild(el('div','hint','Nothing saved yet. Type “add Dune to my list”, or tap “+ To watch” on any search.'));
     s.watch.forEach(function(w,i){
-      var row=el('div','x'),go=btn('',null,'seatscout://ask/'+encodeURIComponent(w.title));
+      var row=el('div','x'),go=btn('',null,'#');
+      go.onclick=(function(t){return function(e){e.preventDefault();pickWatch(t);};})(w.title);
       go.style.cssText='flex:1;min-width:0;border:0;padding:0';
       var t=el('div','w');t.appendChild(el('div','t',w.title));t.appendChild(el('div','s',w.sub));go.appendChild(t);
       row.appendChild(go);row.appendChild(btn('rm','✕','seatscout://unwatch/'+i));wl.appendChild(row);
@@ -1431,7 +1440,10 @@ async function handleMessage(text, forceAdd = false) {
     }
     return draw();
   }
+  text = String(text).trim().replace(/[,\s]+$/, '');
+  if (!text) return;
   if (!forceAdd && convo.length && !LISTY.test(text)) return startTurn(text);
+  if (!forceAdd && loadWatch().some((w) => watchNorm(w.title) === watchNorm(text))) return startTurn(text);
   const onWelcome = !convo.length;
   state.sub = 'Reading that…';
   if (onWelcome) Object.assign(state, { you: text, log: ['Reading that…'], note: '' });
