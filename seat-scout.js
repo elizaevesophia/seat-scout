@@ -577,25 +577,40 @@ async function readCatalogPages(wv, tries) {
 // Manhattan theaters is added from their own showtime pages: today's, or
 // tomorrow's in the evening, when today's are mostly over. Those pages are kept
 // for a search soon after, like any listing read during a search.
-async function readManhattanFilms(tries) {
+//
+// Coming soon the same way: AMC's Coming Soon page can't be read, but a
+// theater's showtime page for a future date lists every film with advance
+// tickets on sale. The two biggest theaters carry nearly every release, so
+// their pages for the next 4 Fridays find what can already be booked; the
+// earliest of those dates is when it's first on (the web lookup's exact
+// opening date is used when it has one).
+const BIG_THEATERS = ['amc-lincoln-square-13', 'amc-empire-25'];
+async function readTheaterFilms(tries) {
   const now = new Date();
-  const day = ymd(now.getHours() >= 17 ? new Date(now.getTime() + 86400000) : now);
-  const t = { kind: 'manhattan', url: `${THEATERS.length} theaters, ${day}`, read: 0, failed: [] };
+  const today = ymd(now.getHours() >= 17 ? new Date(now.getTime() + 86400000) : now);
+  const fridays = [];
+  for (let k = 2; fridays.length < 4 && k < 40; k++) { const d = new Date(now.getTime() + k * 86400000); if (d.getDay() === 5) fridays.push(ymd(d)); }
+  const jobs = THEATERS.map((th) => [th, today]).concat(
+    fridays.flatMap((d) => THEATERS.filter((th) => BIG_THEATERS.includes(th.slug)).map((th) => [th, d])));
+  const t = { kind: 'theaters', url: `${THEATERS.length} theaters on ${today}; ${BIG_THEATERS.length} on ${fridays.join(', ')}`, read: 0, failed: [] };
   tries.push(t);
-  const films = new Map();
-  await Promise.all(THEATERS.map((th) => withPage(async (wv) => {
+  const nowFilms = new Map(), later = new Map();
+  await Promise.all(jobs.map(([th, day]) => withPage(async (wv) => {
     const got = await getShowtimes(wv, th, day);
     cache.showtimes[`${th.slug}|${day}`] = { ...got, at: Date.now() };
     t.read++;
     (got.showtimes || []).forEach((x) => {
       if (!x.movie || !x.slug) return;
-      const f = films.get(x.slug) || { title: x.movie, slug: x.slug, runtime: (got.runtimes || {})[x.slug] || '', theaters: [] };
-      if (!f.theaters.includes(th.name)) f.theaters.push(th.name);
-      films.set(x.slug, f);
+      const into = day === today ? nowFilms : later;
+      const f = into.get(x.slug) || { title: x.movie, slug: x.slug, runtime: (got.runtimes || {})[x.slug] || '', first: day };
+      if (day < f.first) f.first = day;
+      into.set(x.slug, f);
     });
-  }).catch((e) => t.failed.push(`${th.slug}: ${String(e.message || e).slice(0, 60)}`))));
-  t.movies = films.size;
-  return [...films.values()];
+  }).catch((e) => t.failed.push(`${th.slug} ${day}: ${String(e.message || e).slice(0, 60)}`))));
+  const now_ = [...nowFilms.values()].map(({ first, ...f }) => f);
+  const soon = [...later.values()].filter((f) => !nowFilms.has(f.slug)).map(({ first, ...f }) => ({ ...f, release: first, onSale: true }));
+  Object.assign(t, { now: now_.length, soon: soon.length });
+  return { now: now_, soon };
 }
 // Same film on both lists: AMC's address for it, or the same words in the title.
 const sameFilm = (a, b) => (a.slug && b.slug && a.slug.replace(/-\d+$/, '') === b.slug.replace(/-\d+$/, '')) || watchNorm(a.title) === watchNorm(b.title);
@@ -629,14 +644,19 @@ async function refreshCatalog(force = false, skipShared = false) {
     try { got = await withPage((wv) => readCatalogPages(wv, tries)); } catch (e) { err = String(e.message || e); }
     if (!/bot check/.test(err)) {
       try {
-        const mh = await readManhattanFilms(tries);
-        got = { ...got, now: (got.now || []).concat(mh.filter((m) => !(got.now || []).some((x) => sameFilm(x, m)))) };
+        const th = await readTheaterFilms(tries);
+        const nowAll = (got.now || []).concat(th.now.filter((m) => !(got.now || []).some((x) => sameFilm(x, m))));
+        // On sale for a later date and not playing now: coming soon (dates refined when shown, see soonList).
+        const soonAll = (got.soon || []).concat(th.soon
+          .filter((m) => !nowAll.some((x) => sameFilm(x, m)) && !(got.soon || []).some((x) => sameFilm(x, m)))
+          );
+        got = { ...got, now: nowAll, soon: soonAll };
       } catch (e) { /* the national list is still worth keeping */ }
     }
     const film = (x) => !/^private theat(re|er) rental|^(gift card|merch)/i.test(x.title);
     got = { now: (got.now || []).filter(film), soon: (got.soon || []).filter(film) };
     const nowList = got.now.length ? got.now : titlesFromListings();
-    const soonList = got.soon.map((x) => ({ ...x, release: parseRelease(x.releaseText) }))
+    const soonList = got.soon.map((x) => ({ ...x, release: x.release || parseRelease(x.releaseText) }))
       .filter((x) => !nowList.some((y) => sameMovie(y.title, x.title)))
       .sort((a, b) => (a.release || '9999').localeCompare(b.release || '9999'));
     report.catalogTries = tries;
@@ -762,8 +782,18 @@ function infoLine(title) {
 // Coming soon: AMC's list when it could be read, plus the web list for anything it lacks.
 function soonList() {
   const c = loadCatalog() || { now: [], soon: [] };
-  const amc = c.soon || [];
-  const web = (loadInfo().soon || []).filter((x) => x.release >= ymd(new Date())
+  const today = ymd(new Date());
+  const allWeb = loadInfo().soon || [];
+  // A date from a theater page is the first sampled Friday it was on sale, so
+  // it opens on or before then: the web lookup's exact date is used when it
+  // falls in the 7 days up to that Friday (a later or much earlier one is wrong).
+  const amc = (c.soon || []).map((x) => {
+    if (!x.onSale || !x.release) return x;
+    const w = allWeb.find((y) => sameFilm(y, x));
+    const gap = w ? (Date.parse(x.release) - Date.parse(w.release)) / 86400000 : -1;
+    return w && w.release >= today && gap >= 0 && gap <= 7 ? { ...x, release: w.release } : x;
+  });
+  const web = allWeb.filter((x) => x.release >= today
     && !amc.some((y) => sameMovie(y.title, x.title)) && !(c.now || []).some((y) => sameMovie(y.title, x.title)));
   return [...amc.map((x) => ({ ...x, from: 'amc' })), ...web.map((x) => ({ ...x, from: 'web' }))]
     .sort((a, b) => (a.release || '9999').localeCompare(b.release || '9999'));
@@ -781,7 +811,7 @@ function catalogView() {
   // Coming soon shows just the opening date: there's no score before a film opens.
   const row = (x, playing) => ({ t: x.title, on: on(x.title), playing, ...(playing ? {} : soonDetails(x.title)),
     sub: (playing ? [String(x.runtime || '').toLowerCase(), infoLine(x.title)]
-      : [releaseLabel(x.release) || (x.releaseText ? `opens ${x.releaseText}` : '')]).concat(on(x.title) ? ['on your list'] : []).filter(Boolean).join(' · ') });
+      : [releaseLabel(x.release) || (x.releaseText ? `opens ${x.releaseText}` : ''), x.onSale ? 'tickets on sale' : '']).concat(on(x.title) ? ['on your list'] : []).filter(Boolean).join(' · ') });
   const nowRows = c ? (c.now || []).map((x) => row(x, true)) : [];
   const soonRows = soonList().map((x) => row(x, false));
   const ago = c && c.at ? (Date.now() - c.at < 3600000 ? 'just now' : `${Math.round((Date.now() - c.at) / 3600000)}h ago`) : '';

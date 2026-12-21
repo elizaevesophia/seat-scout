@@ -27,10 +27,11 @@ const claudeReply = (text) => async () => new Response(JSON.stringify({ type: 'm
 test('cleanCatalog keeps titles and short facts only', () => {
   const { cleanCatalog } = load();
   const c = cleanCatalog({ now: [{ title: ' Behemoth ', runtime: '2 hr 10 min', evil: '<script>' }, { title: '' }, null],
-    soon: [{ title: 'Dune', releaseText: 'Opens Mar 4', release: '2027-03-04' }, { title: 'X', release: 'soon' }] });
+    soon: [{ title: 'Dune', releaseText: 'Opens Mar 4', release: '2027-03-04', onSale: true }, { title: 'X', release: 'soon', onSale: 'yes' }] });
   assert.deepStrictEqual(c.now, [{ title: 'Behemoth', runtime: '2 hr 10 min' }]);
-  assert.deepStrictEqual(c.soon[0], { title: 'Dune', releaseText: 'Opens Mar 4', release: '2027-03-04' });
+  assert.deepStrictEqual(c.soon[0], { title: 'Dune', releaseText: 'Opens Mar 4', release: '2027-03-04', onSale: true });
   assert.strictEqual(c.soon[1].release, undefined);
+  assert.strictEqual(c.soon[1].onSale, undefined, 'only a real true is kept');
   assert.strictEqual(cleanCatalog({ now: [], soon: [{ title: 'a' }] }), null);
   assert.strictEqual(cleanCatalog({ now: Array.from({ length: 400 }, (_, i) => ({ title: `M${i}` })) }).now.length, 150);
 });
