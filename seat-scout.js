@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.63';
+const VERSION = '1.64';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -804,6 +804,13 @@ function soonDetails(title) {
   const who = [i.studio, i.director ? `Dir. ${i.director}` : '', (i.stars || []).join(', '), i.basis, i.buzz].filter(Boolean).join(' · ');
   return { who, premise: i.premise || '' };
 }
+// "PENDULUM Special Q&A with…" or "Avengers: Doomsday RealD 3D Fan Event" is
+// a special showing of a film already listed: shown once, as the film.
+const EVENT_WORDS = /\b(q ?& ?a|q and a|fan event|special|screening|premiere|early access|sneak|preview|marathon|double feature|3d|imax|dolby|70 ?mm|with (writer|director|cast)|live)\b/i;
+function withoutEventCopies(list) {
+  const names = list.map((x) => watchNorm(x.title));
+  return list.filter((x, i) => !names.some((n, j) => j !== i && n && names[i] !== n && names[i].startsWith(`${n} `) && EVENT_WORDS.test(x.title.slice(n.length))));
+}
 function catalogView() {
   const c = loadCatalog();
   const list = loadWatch();
@@ -812,8 +819,8 @@ function catalogView() {
   const row = (x, playing) => ({ t: x.title, on: on(x.title), playing, ...(playing ? {} : soonDetails(x.title)),
     sub: (playing ? [String(x.runtime || '').toLowerCase(), infoLine(x.title)]
       : [releaseLabel(x.release) || (x.releaseText ? `opens ${x.releaseText}` : ''), x.onSale ? 'tickets on sale' : '']).concat(on(x.title) ? ['on your list'] : []).filter(Boolean).join(' · ') });
-  const nowRows = c ? (c.now || []).map((x) => row(x, true)) : [];
-  const soonRows = soonList().map((x) => row(x, false));
+  const nowRows = c ? withoutEventCopies(c.now || []).map((x) => row(x, true)) : [];
+  const soonRows = withoutEventCopies(soonList()).map((x) => row(x, false));
   const ago = c && c.at ? (Date.now() - c.at < 3600000 ? 'just now' : `${Math.round((Date.now() - c.at) / 3600000)}h ago`) : '';
   const notes = [ago ? `From AMC${c.nowFrom === 'shared' ? ' (shared copy)' : ''}, ${ago}` : '', c && c.nowFrom === 'listings' ? 'now playing from theater listings' : '',
     c && !(c.soon || []).length && soonRows.length ? 'coming soon from the web (AMC’s page couldn’t be read)' : ''].filter(Boolean);
