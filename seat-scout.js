@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.59';
+const VERSION = '1.60';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -834,6 +834,7 @@ a.btn.sel{border-color:var(--red);color:var(--redText)}
 .alts a{padding:10px 15px;border-radius:99px;border:1px solid var(--red);color:var(--text);text-decoration:none;font-weight:650;font-size:15px}
 .wl a.rm{color:var(--muted);font-size:15px;padding:6px 4px 6px 12px;border:0;flex:none}
 .wl .hint{color:var(--muted);font-size:14px;padding:4px 2px}
+a.dbg.blk{display:table;margin-top:10px}
 a.dbg{display:inline-block;margin:0 0 6px;color:var(--muted);font-size:14px;text-decoration:underline;text-underline-offset:3px}
 a.cathead{display:block;margin:22px 0 4px;padding:12px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line);color:var(--text);text-decoration:none;font-weight:750;font-size:16px}
 .wl a.rm.on{color:var(--redText)}
@@ -938,8 +939,7 @@ function render(s){
     m.appendChild(btn('cathead',(cg.open?'▾ ':'▸ ')+'In theaters & coming soon'+(cg.count?' · '+cg.count:''),'seatscout://catalog'));
     if(cg.open){
       if(cg.status)m.appendChild(el('div','note',cg.status));
-      m.appendChild(btn('dbg',s.debugCopied?'✓ Copied: paste it to Claude':'Copy details for Claude','seatscout://debug'));
-      m.appendChild(btn('dbg','↻ Read AMC again','seatscout://catalogrefresh'));
+      m.appendChild(btn('dbg blk','↻ Read AMC again','seatscout://catalogrefresh'));
       [['Now playing · tap for seats',cg.now],['Coming soon · tap + to save',cg.soon]].forEach(function(sec){
         if(!sec[1]||!sec[1].length)return;
         label(m,sec[0]);
@@ -952,6 +952,8 @@ function render(s){
         });
         m.appendChild(cl);
       });
+      // For troubleshooting, so it sits below the lists.
+      m.appendChild(btn('dbg blk',s.debugCopied?'✓ Copied: paste it to Claude':'Copy details for Claude','seatscout://debug'));
     }
   }
   if(s.readBack&&s.readBack.length){
