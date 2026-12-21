@@ -138,6 +138,19 @@ test('second pass fills blank scores; a blank never erases a score', async () =>
   assert.strictEqual(r.info.movies['Dune: Part Three'].rt, 83);
   assert.strictEqual(r.info.movies.Elf.rt, 85, 'kept');
   assert.strictEqual(r.info.movies['Pushpa 3'].lang, 'Telugu');
-  assert.strictEqual(r.info.v, 2);
+  assert.strictEqual(r.info.v, 3);
   assert.ok(parseInfo);
+});
+
+test('coming films keep only the details Claude gave, and keep them on later runs', () => {
+  const { parseInfo } = load();
+  const now = Date.now();
+  const a = parseInfo(JSON.stringify({ movies: [], comingSoon: [
+    { title: 'Pendulum', opens: '2027-01-01', premise: '  A hypnotist\'s session goes wrong. ', studio: 'A24', director: '', stars: ['Joaquin Phoenix', '', 'X', 'Y'], basis: '', buzz: null },
+    { title: 'Drag', opens: '2027-01-29', premise: 'A racer.', studio: '', director: '', stars: [] }] }), null, now);
+  assert.deepStrictEqual(a.movies.Pendulum, { genre: '', lang: '', rt: null, at: now, premise: "A hypnotist's session goes wrong.", studio: 'A24', stars: ['Joaquin Phoenix', 'X'] });
+  assert.deepStrictEqual(Object.keys(a.movies.Drag).sort(), ['at', 'genre', 'lang', 'premise', 'rt']);
+  const b = parseInfo(JSON.stringify({ movies: [{ title: 'Pendulum', genre: 'Horror', rt: null }], comingSoon: [] }), a, now + 1);
+  assert.strictEqual(b.movies.Pendulum.premise, "A hypnotist's session goes wrong.");
+  assert.strictEqual(b.movies.Pendulum.genre, 'Horror');
 });
