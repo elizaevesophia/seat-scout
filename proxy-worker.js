@@ -57,7 +57,9 @@ const SEARCH_USD = 0.01; // $10 per 1,000 searches
 const SHARED_MAX_TITLES = 150;
 const INFO_FRESH_MS = 20 * 3600000;  // the daily lookup skips a run if one ran this recently
 const INFO_RETRY_MS = 6 * 3600000;   // and waits this long after a failed one
-const INFO_SEARCHES = 5;
+const INFO_SEARCHES = 6;
+const SCORE_SEARCHES = 8;     // second pass, for scores the first one left blank
+const INFO_VERSION = 2;      // 2: adds each film's language; an older copy is looked up again
 const INFO_KEEP_MS = 60 * 86400000;  // forget a film's facts after 60 days
 
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json' } });
@@ -119,7 +121,8 @@ function cleanCatalog(body) {
     const title = str(x && x.title, 150);
     if (!title) return null;
     const out = { title };
-    const runtime = str(x.runtime, 40), releaseText = str(x.releaseText, 60);
+    const runtime = str(x.runtime, 40), releaseText = str(x.releaseText, 60), lang = str(x.lang, 30);
+    if (lang) out.lang = lang;
     if (runtime) out.runtime = runtime;
     if (releaseText) out.releaseText = releaseText;
     if (typeof x.release === 'string' && /^\d{4}-\d\d-\d\d$/.test(x.release)) out.release = x.release;
@@ -132,34 +135,47 @@ function cleanCatalog(body) {
 
 const ymdUTC = (d) => d.toISOString().slice(0, 10);
 function infoPrompt(titles, today) {
-  return `Today is ${today}.\n\nFilms (from AMC's lists):\n${titles.map((t) => `- ${t}`).join('\n') || '(none yet)'}\n\nFor each film: its main genres (one or two, e.g. "Sci-fi, action"), and its Rotten Tomatoes Tomatometer score as a whole number (null if it has no score yet or you can't find it: never estimate).\n\nAlso list up to 15 films opening in US theaters over the next 8 weeks (wide releases first): exact title, opening date, genres, and Tomatometer if it already has one.\n\nUse few searches (you have ${INFO_SEARCHES}): a current box-office or Rotten Tomatoes roundup, and an upcoming release calendar.\n\nReply with only this JSON, no other text:\n{"movies":[{"title":"","genre":"","rt":null}],"comingSoon":[{"title":"","opens":"YYYY-MM-DD","genre":"","rt":null}]}`;
+  return `Today is ${today}.\n\nFilms (from AMC's lists):\n${titles.map((t) => `- ${t}`).join('\n') || '(none yet)'}\n\nFor each film: its main genres (one or two, e.g. "Sci-fi, action"), its original language (e.g. "English", "Hindi", "Telugu"), and its Rotten Tomatoes Tomatometer score as a whole number (null only if it has no score yet or you can't find it: never estimate).\n\nAlso list up to 15 films opening in US theaters over the next 8 weeks (wide releases first): exact title, opening date, genres, and original language.\n\nUse your searches (you have ${INFO_SEARCHES}) on Rotten Tomatoes' current-releases pages, a box-office roundup, and an upcoming release calendar.\n\nReply with only this JSON, no other text:\n{"movies":[{"title":"","genre":"","lang":"","rt":null}],"comingSoon":[{"title":"","opens":"YYYY-MM-DD","genre":"","lang":""}]}`;
 }
-// Claude's reply, merged into what was known before.
+// Second pass: the Tomatometer of each film playing now that the first pass left blank.
+function scoresPrompt(titles, today) {
+  return `Today is ${today}.\n\nFind the current Rotten Tomatoes Tomatometer score of each of these films, playing in US theaters now. Search Rotten Tomatoes for each one (several films can share a search). Use null only if Rotten Tomatoes really has no Tomatometer for it yet (too few reviews, or a re-release/event without its own page): never estimate.\n\n${titles.map((t) => `- ${t}`).join('\n')}\n\nReply with only this JSON, no other text:\n{"movies":[{"title":"","rt":null}]}`;
+}
+const extractJson = (text) => JSON.parse((/\{[\s\S]*\}/.exec(String(text).replace(/```json|```/g, '')) || ['{}'])[0]);
+// Claude's reply, merged into what was known before. A blank never erases a
+// value found earlier.
 function parseInfo(text, prev, now) {
-  const j = JSON.parse((/\{[\s\S]*\}/.exec(String(text).replace(/```json|```/g, '')) || ['{}'])[0]);
+  const j = extractJson(text);
   const movies = {};
   Object.entries((prev && prev.movies) || {}).forEach(([t, m]) => { if (m && now - (m.at || 0) < INFO_KEEP_MS) movies[t] = m; });
-  const put = (m) => { if (m && typeof m.title === 'string' && m.title.trim()) movies[m.title.trim().slice(0, 150)] = { genre: String(m.genre || '').slice(0, 40), rt: Number.isFinite(m.rt) ? m.rt : null, at: now }; };
+  const put = (m) => {
+    if (!m || typeof m.title !== 'string' || !m.title.trim()) return;
+    const t = m.title.trim().slice(0, 150), old = movies[t] || {};
+    movies[t] = { genre: String(m.genre || old.genre || '').slice(0, 40), lang: String(m.lang || old.lang || '').slice(0, 30),
+      rt: Number.isFinite(m.rt) ? m.rt : (Number.isFinite(old.rt) ? old.rt : null), at: now };
+  };
   (j.movies || []).forEach(put);
   (j.comingSoon || []).forEach(put);
   const soon = (j.comingSoon || []).filter((m) => m && typeof m.title === 'string' && /^\d{4}-\d\d-\d\d$/.test(m.opens || ''))
     .map((m) => ({ title: m.title.trim().slice(0, 150), release: m.opens })).sort((a, b) => a.release.localeCompare(b.release));
   if (!(j.movies || []).length && !soon.length) throw new Error('no movie facts in the reply');
-  return { at: now, movies, soon };
+  return { v: INFO_VERSION, at: now, movies, soon };
+}
+function mergeScores(info, text, now) {
+  const j = extractJson(text);
+  let found = 0;
+  (j.movies || []).forEach((m) => {
+    if (!m || typeof m.title !== 'string' || !Number.isFinite(m.rt) || m.rt < 0 || m.rt > 100) return;
+    const t = Object.keys(info.movies).find((k) => k.toLowerCase() === m.title.trim().toLowerCase()) || m.title.trim().slice(0, 150);
+    info.movies[t] = { ...(info.movies[t] || { genre: '', lang: '' }), rt: m.rt, at: now };
+    found++;
+  });
+  return found;
 }
 
-// The daily lookup: one Claude call with web search, sent again if it pauses.
-async function runInfo(env, force = false) {
-  const prev = (await env.SEATSCOUT.get('shared:info', 'json')) || null;
-  const now = Date.now();
-  const cat = (await env.SEATSCOUT.get('shared:catalog', 'json')) || { now: [], soon: [] };
-  const titles = [...new Set([...(cat.now || []), ...(cat.soon || [])].map((x) => x.title))].slice(0, 70);
-  // Films sent since the last lookup (a longer list later in the day) are looked up then too.
-  const missing = prev ? titles.filter((t) => !(prev.movies || {})[t]) : titles;
-  const fresh = prev && now - (prev.at || 0) < INFO_FRESH_MS && !missing.length;
-  if (!force && prev && (fresh || now - (prev.lastTry || 0) < INFO_RETRY_MS)) return prev;
-  await env.SEATSCOUT.put('shared:info', JSON.stringify({ ...(prev || { at: 0, movies: {}, soon: [] }), lastTry: now }));
-  const messages = [{ role: 'user', content: infoPrompt(titles, ymdUTC(new Date())) }];
+// One Claude call with web search, sent again if it pauses. Costs go to usage:shared:<month>.
+async function askSearch(env, content, maxUses) {
+  const messages = [{ role: 'user', content }];
   let container = null, res = null, cost = 0;
   for (let turn = 0; turn < 4; turn++) {
     const r = await fetch('https://api.anthropic.com/v1/messages', {
@@ -167,7 +183,7 @@ async function runInfo(env, force = false) {
       headers: { 'x-api-key': env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01', 'anthropic-beta': 'server-side-fallback-2026-07-01', 'content-type': 'application/json' },
       body: JSON.stringify({ model: MODEL, max_tokens: 8000, fallbacks: 'default', output_config: { effort: 'low' },
         system: `${INFO_PREFIX}, an app that finds AMC seats in New York. Be accurate: leave a field empty rather than guess.`,
-        tools: [{ type: 'web_search_20260318', name: 'web_search', max_uses: INFO_SEARCHES }], messages, ...(container ? { container } : {}) }),
+        tools: [{ type: 'web_search_20260318', name: 'web_search', max_uses: maxUses }], messages, ...(container ? { container } : {}) }),
     });
     res = await r.json();
     if (res.usage) {
@@ -183,8 +199,27 @@ async function runInfo(env, force = false) {
   const u = (await env.SEATSCOUT.get(usageKey, 'json')) || { calls: 0, usd: 0 };
   await env.SEATSCOUT.put(usageKey, JSON.stringify({ calls: u.calls + 1, usd: round(u.usd + cost) }));
   if (!res || res.type === 'error') throw new Error(`Claude: ${(res && res.error && res.error.message) || 'no reply'}`);
-  const text = (res.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
-  const got = { ...parseInfo(text, prev, now), lastTry: now };
+  return (res.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
+}
+
+// The daily lookup: genres, languages and scores, then a second pass for scores still blank.
+async function runInfo(env, force = false) {
+  const prev = (await env.SEATSCOUT.get('shared:info', 'json')) || null;
+  const now = Date.now();
+  const cat = (await env.SEATSCOUT.get('shared:catalog', 'json')) || { now: [], soon: [] };
+  const titles = [...new Set([...(cat.now || []), ...(cat.soon || [])].map((x) => x.title))].slice(0, 70);
+  // Films sent since the last lookup (a longer list later in the day) are looked up then too.
+  const missing = prev ? titles.filter((t) => !(prev.movies || {})[t]) : titles;
+  const sameKind = prev && prev.v === INFO_VERSION;
+  const fresh = sameKind && now - (prev.at || 0) < INFO_FRESH_MS && !missing.length;
+  if (!force && prev && (fresh || now - (prev.lastTry || 0) < INFO_RETRY_MS)) return prev;
+  await env.SEATSCOUT.put('shared:info', JSON.stringify({ ...(prev || { at: 0, movies: {}, soon: [] }), lastTry: now }));
+  const today = ymdUTC(new Date());
+  const got = { ...parseInfo(await askSearch(env, infoPrompt(titles, today), INFO_SEARCHES), prev, now), lastTry: now };
+  const blank = [...new Set((cat.now || []).map((x) => x.title))].filter((t) => { const m = got.movies[t]; return !m || !Number.isFinite(m.rt); }).slice(0, 25);
+  if (blank.length) {
+    try { got.scoresFound = mergeScores(got, await askSearch(env, scoresPrompt(blank, today), SCORE_SEARCHES), now); } catch (e) { got.scoresError = String(e.message || e).slice(0, 120); }
+  }
   await env.SEATSCOUT.put('shared:info', JSON.stringify(got));
   return got;
 }
