@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.66';
+const VERSION = '1.67';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -2041,6 +2041,28 @@ function showCost(plan, day, show, theaterIndex = 0) {
 // A Poor seat never outranks a Good one on geometry alone: the grade counts too.
 const GRADE_COST = { Great: 0, Good: 0.03, Poor: 0.15 };
 const valueOf = (seatScore, cost, grade) => Math.round((seatScore - cost - (GRADE_COST[grade] || 0)) * 100) / 100;
+// Why these are the best: the app's own count, under the headline, so the
+// picks can be trusted without reading every seat map.
+function whyThese({ scanned, notReadList, notChecked, picks, depth }) {
+  if (!scanned.length || !picks.length) return '';
+  const n = scanned.length, skipped = notReadList.length;
+  const great = picks.filter((o) => o.view && o.view.grade === 'Great').length;
+  const allGreat = great === picks.length;
+  const why = (re) => notReadList.filter((u) => re.test(u)).length;
+  const tie = why(/top grade|already had good/), odds = why(/lower odds/), full = why(/no good seats/);
+  const parts = [];
+  if (!skipped && !notChecked.length) parts.push(`Read the seats for all ${n} showtimes that fit${allGreat ? `; ${picks.length > 1 ? 'these' : 'this'} came out on top` : ': these are the best there are'}.`);
+  else {
+    parts.push(allGreat ? `${picks.length > 1 ? `All ${picks.length} picks have` : 'This pick has'} Great seats, the top grade.` : `Read the seats for ${n} showtimes.`);
+    const not = [];
+    if (tie) not.push(`${tie} skipped because ${allGreat ? 'at best they could tie' : 'good options were already found'}`);
+    if (full) not.push(`${full} in rooms with no good seats left at other times`);
+    if (odds) not.push(`${odds} at less likely times or theaters`);
+    if (not.length) parts.push(`Not read: ${not.join('; ')}.`);
+    if (notChecked.length) parts.push(`${notChecked.length} day${notChecked.length === 1 ? '' : 's'} not checked.`);
+  }
+  return parts.join(' ');
+}
 // When a search comes up short: ways to widen it, from what actually bound it.
 // facts: movie, found (showtimes of the movie on any listing read), inWindow
 // (at times the plan allows), fit (also in the format asked), good (showtimes
@@ -2530,6 +2552,9 @@ async function search(trigger = 'unknown') {
     const isDolby = (s) => (s.formats || []).includes('Dolby Cinema');
     // A good option: good seats at little cost (by this search's priority).
     const isGood = (x) => (x.seats.grade === 'Great' || x.seats.grade === 'Good') && x._cost <= 0.08;
+    // Great is the top grade: once there are 3 Great seats at no-cost times,
+    // a seat map not read could at best tie them.
+    const isGreat = (x) => x.seats.grade === 'Great' && x._cost <= 0.08;
     let outsideTimes = 0; // showtimes of the movie at hours this search rules out
     const short = (t) => t.name.replace('AMC ', '');
 
@@ -2630,7 +2655,7 @@ async function search(trigger = 'unknown') {
     const roomOf = (c) => `${c.theater.slug}|${(c.formats || []).join('/') || 'standard'}`;
     // Goal: good options on 3 different days (or as many days as were planned);
     // wide searches: 3 good options on any days; "all": every one is read.
-    const goalMet = () => depth === 'all' || readEvery ? false : depth === 'wide' ? scanned.filter(isGood).length >= 3
+    const goalMet = () => depth === 'all' ? false : depth === 'wide' ? scanned.filter(isGreat).length >= 3
       : new Set(scanned.filter(isGood).map((x) => x._day)).size >= Math.min(3, new Set(pool.map((c) => c.day)).size);
     async function readOne(c, freshMin) {
       const seatsRead = await seatsFor(c, freshMin);
@@ -2654,13 +2679,9 @@ async function search(trigger = 'unknown') {
         _q: a && a.best && a.best.length ? (a.best[0].grade === 'Poor' ? 0.15 : 0.5 + a.best[0].score / 2) : 0, _cost: c.cost,
       });
     }
-    let readEvery = false;
     async function readSeatMaps(all) {
-      // Up to MAX_SEATMAPS showtimes (about 20 seconds of reading) are all read:
-      // the picks are then the best of everything, not the best of a sample.
-      readEvery = all.length <= MAX_SEATMAPS;
       // Depth "all" (the user asked for everything, or for the ones not read): nothing is guessed away.
-      const budgets = depth === 'all' || readEvery ? [Math.max(MAX_SEATMAPS_ALL, all.length)] : depth === 'wide' ? [15, MAX_SEATMAPS_ALL - 15] : [12, MAX_SEATMAPS - 12];
+      const budgets = depth === 'all' ? [MAX_SEATMAPS_ALL] : depth === 'wide' ? [15, MAX_SEATMAPS_ALL - 15] : [12, MAX_SEATMAPS - 12];
       let left = [...all], pass = 0;
       const guessedFull = [];
       for (const budget of budgets) {
@@ -2694,7 +2715,7 @@ async function search(trigger = 'unknown') {
         }
       }
       for (const { c, why } of guessedFull) unopened.push(`${c.label} ${prettyTime(c.start)} ${c.theater.name} (not read: ${why})`);
-      for (const c of left) unopened.push(`${c.label} ${prettyTime(c.start)} ${c.theater.name} (not read: ${goalMet() ? 'already had good options' : 'lower odds, beyond this search’s seat-map budget'})`);
+      for (const c of left) unopened.push(`${c.label} ${prettyTime(c.start)} ${c.theater.name} (not read: ${goalMet() ? (depth === 'wide' ? 'already had 3 Great seats, the top grade' : 'already had good options') : 'lower odds, beyond this search’s seat-map budget'})`);
       return { passes: pass, guessedFull: guessedFull.length };
     }
 
@@ -2878,7 +2899,7 @@ async function search(trigger = 'unknown') {
       const rest = [...notReadList.map((u) => u.replace(/ \(not read:.*\)$/, '')), ...notChecked.map((d) => `all of ${d}`)];
       alternatives.unshift({ label: `Check the ${rest.length} not read`, ask: `Read every showtime you skipped or guessed was full, no guessing, same settings: ${rest.slice(0, 40).join('; ')}` });
     }
-    const coverNote = !complete && scanned.length ? `Seats read for ${scanned.length} of ${scanned.length + notRead} showtimes that fit: these are the best of those.` : '';
+    const coverNote = whyThese({ scanned, notReadList, notChecked, picks: state.options, depth });
     Object.assign(state, { headline: answer.headline, note: [coverNote, answer.note].filter(Boolean).join(' '), readBack: plan.readBack || [], altLabel: weak ? 'Broaden the search' : '', checked: [foundAny || !listings.length ? coverageLine : `Not on any listing: ${listings.length} theater-days checked.`, ...(answer.checked || [])], alternatives: alternatives.slice(0, 5), log: [], sub: '', done: true, reload: false, debug: true });
     (report.coverage = report.coverage || {}).lastSearch = coverageLine;
     syncWatchState();
