@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.53';
+const VERSION = '1.54';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -381,6 +381,13 @@ function loadCatalog() {
   return catalogMem;
 }
 function saveCatalog(c) { catalogMem = c; try { FileManager.local().writeString(catalogPath(), JSON.stringify(c)); } catch (e) { /* kept in memory */ } }
+// AMC's own lists, for the planner: a film that's coming soon is planned from
+// its opening day, not searched for before it exists.
+function catalogForPlan() {
+  const c = loadCatalog();
+  if (!c || (!(c.now || []).length && !(c.soon || []).length)) return '';
+  return `\n\nAMC lists (read on this phone ${Math.round((Date.now() - c.at) / 3600000)}h ago). Now playing: ${(c.now || []).map((x) => x.title).join('; ') || '(unknown)'}. Coming soon: ${(c.soon || []).map((x) => `${x.title}${x.release ? ` (opens ${x.release})` : ''}`).join('; ') || '(none)'}. If the movie is coming soon, plan days from its opening.`;
+}
 function catalogTitles() { const c = loadCatalog(); return c ? [...(c.now || []), ...(c.soon || [])].map((x) => x.title) : []; }
 function catalogInfo(title) {
   const c = loadCatalog();
@@ -722,7 +729,7 @@ function render(s){
   var ln=el('div','links');
   if(s.reload)ln.appendChild(btn('',s.done?'↻ Run this search again':'Stuck? Reload','seatscout://reload'));
   if(s.startOver&&s.done)ln.appendChild(btn('','Start over with a new movie','seatscout://reset'));
-  if(s.debug)ln.appendChild(btn('','Copy debug report','seatscout://debug'));
+  if(s.debug)ln.appendChild(btn('',s.debugCopied?'✓ Copied: paste it to Claude':'Copy debug report','seatscout://debug'));
   if(ln.childNodes.length)m.appendChild(ln);
   var old=document.getElementById('sb');if(old)old.remove();
   var n=(s.shareSel||[]).length;
@@ -918,7 +925,12 @@ screen.shouldAllowRequest = (req) => {
   const url = String(req.url || '');
   if (!url.startsWith('seatscout://')) return true;
   const [, action, idx] = url.replace('seatscout://', '/').split('/');
-  if (action === 'debug') { Pasteboard.copy(debugReport()); return false; }
+  if (action === 'debug') {
+    Pasteboard.copy(debugReport());
+    state.debugCopied = true; draw();
+    Timer.schedule(3000, false, () => { state.debugCopied = false; draw(); });
+    return false;
+  }
   if (action === 'reload') { search('Reload tapped'); return false; }
   if (action === 'reset') { startOver(); return false; }
   if (action === 'sendshare') { sendShare(); return false; }
@@ -1642,6 +1654,40 @@ function showCost(plan, day, show, theaterIndex = 0) {
 // A Poor seat never outranks a Good one on geometry alone: the grade counts too.
 const GRADE_COST = { Great: 0, Good: 0.03, Poor: 0.15 };
 const valueOf = (seatScore, cost, grade) => Math.round((seatScore - cost - (GRADE_COST[grade] || 0)) * 100) / 100;
+// When a search comes up short: ways to widen it, from what actually bound it.
+// facts: movie, found (showtimes of the movie on any listing read), inWindow
+// (at times the plan allows), fit (also in the format asked), good (showtimes
+// with Great or Good seats), theatersChecked, allTheaters, onList, opens
+// (YYYY-MM-DD if AMC lists it as coming soon).
+function broadenChips(plan, f) {
+  const out = [];
+  const md = (d) => { const [, mo, dd] = String(d).split('-').map(Number); return `${mo}/${dd}`; };
+  const moreTheaters = f.theatersChecked < f.allTheaters;
+  if (!f.found) {
+    // Not on any listing: times, seats and the calendar aren't what's binding.
+    if (f.opens) out.push({ label: `From opening day ${md(f.opens)}`, ask: `Same movie, from its opening day ${f.opens}, the first two weeks` });
+    out.push({ label: 'Look further out', ask: 'Same movie, but check every date AMC has on sale, up to a month out' });
+    if (moreTheaters) out.push({ label: 'Check every theater', ask: 'Same, but check all the theaters, not just the convenient ones' });
+    if (!f.onList && f.movie) out.push({ label: '+ Save to To watch', ask: `add ${f.movie} to my list` });
+    return out;
+  }
+  if (!f.inWindow) out.push({ label: 'Any time of day', ask: 'Same, but any time from 10am to midnight is fine' });
+  if (plan.calendar === 'hard') out.push({ label: 'Ignore my calendar', ask: 'Same, but don’t rule anything out for my calendar: just show the clashes' });
+  if (f.inWindow && !f.fit && (plan.dolby === 'required' || plan.format)) out.push({ label: 'Any format', ask: 'Same, any format is fine' });
+  if (f.fit && !f.good) {
+    if (plan.frontRows === 'never') out.push({ label: 'Closer seats OK', ask: 'Same, closer seats are fine' });
+    if ((plan.groupSize || 1) > 1) out.push({ label: 'Seats can split', ask: 'Same, but it’s OK if we don’t all sit together' });
+  }
+  out.push({ label: 'More days', ask: 'Same, but check more days, further out' });
+  if (moreTheaters) out.push({ label: 'Check every theater', ask: 'Same, but check all the theaters, not just the convenient ones' });
+  return out;
+}
+// Ours first (they name what's binding), then Claude's, without repeats.
+function mergeChips(...lists) {
+  const seen = new Set(), out = [];
+  lists.flat().forEach((c) => { const k = String(c.label).toLowerCase().replace(/[^a-z]/g, ''); if (c && c.label && !seen.has(k)) { seen.add(k); out.push(c); } });
+  return out;
+}
 // ---- tradeoffs end ----
 
 // ---------- the run ----------
@@ -1744,7 +1790,7 @@ const ANSWER_SCHEMA = {
       description: 'Only when there are no options (else empty): what was checked, 1-3 bullets of at most 8 words each, e.g. "Dolby at Empire, Lincoln Sq, Kips Bay", "Fri 12/25 – Sun 12/27, after 2pm", "Not listed anywhere yet".',
     },
     alternatives: {
-      type: 'array', description: 'Only when there are no options or they are weak (else empty): up to 3 concrete next tries, most promising first.',
+      type: 'array', description: 'Only when there are no options or they are weak (else empty): up to 3 concrete next tries, most promising first. Keep the same movie and loosen what bound this search (dates, times, the calendar, theaters, format, seats). Never suggest a different movie unless the user asked for ideas.',
       items: {
         type: 'object', additionalProperties: false,
         required: ['label', 'ask'],
@@ -2054,7 +2100,7 @@ async function search(trigger = 'unknown') {
     if (!cache.plan) {
       await step('Working out when you could go… (up to a minute)');
       cache.plan = await raced(`plan${convo.length}`, () => twice(() => askClaude(key, system,
-        `${asked}\n\nTheaters:\n${theaterList}\n\nCalendar, next ${LOOKAHEAD_DAYS} days:\n${calendarOn ? calendar || '(no events)' : '(not connected)'}\n\n${PLANNING}\n\nPlan this search: which days, the start times they'd go to and how much each costs, the front-row rule, the priority and the depth. The user often abbreviates or misstates titles: give the official title as AMC would list it, plus aliases. If the user named one specific day, plan just that day. With no date named, look from today through the next couple of weeks. Skip days the calendar rules out, unless the calendar is a cost. If a format is required, set "format" and only list theaters that have shown it (when known). Seat Scout skips seat maps for showtimes AMC marks Sold Out, reads "Almost Full" ones later than the rest, and reads the most promising showtimes first (good seats at low cost), stopping when the depth is met; it reports exactly what it didn't read. Don't promise anything beyond that.`,
+        `${asked}\n\nTheaters:\n${theaterList}${catalogForPlan()}\n\nCalendar, next ${LOOKAHEAD_DAYS} days:\n${calendarOn ? calendar || '(no events)' : '(not connected)'}\n\n${PLANNING}\n\nPlan this search: which days, the start times they'd go to and how much each costs, the front-row rule, the priority and the depth. The user often abbreviates or misstates titles: give the official title as AMC would list it, plus aliases. If the user named one specific day, plan just that day. With no date named, look from today through the next couple of weeks. Skip days the calendar rules out, unless the calendar is a cost. If a format is required, set "format" and only list theaters that have shown it (when known). Seat Scout skips seat maps for showtimes AMC marks Sold Out, reads "Almost Full" ones later than the rest, and reads the most promising showtimes first (good seats at low cost), stopping when the depth is met; it reports exactly what it didn't read. Don't promise anything beyond that.`,
         PLAN_SCHEMA, 'high', 'plan')));
     }
     const plan = cache.plan;
@@ -2368,7 +2414,7 @@ async function search(trigger = 'unknown') {
     if (!cache.answer) {
       const forClaude = scanned.map((x) => Object.fromEntries(Object.entries(x).filter(([k]) => !k.startsWith('_'))));
       cache.answer = await raced(`answer${convo.length}`, () => twice(() => askClaude(key, answerSystem(ignoreCalendar),
-        `${asked}\n\nYour plan: ${JSON.stringify({ ...plan, askUser: undefined })}${cache.title ? `\n\nOn AMC the movie is listed as "${cache.title}": use that title.` : ''}\n\nCalendar around the checked days:\n${ignoreCalendar ? '(the user asked not to use it)' : calendarOn ? calendarNear(calendar, checkedDays) || '(no events)' : '(not connected)'}\n\nWhat AMC showed (only showtimes at times the plan allows had their seat maps read; "best" lists the best blocks of ${plan.groupSize} seats together under the plan's front-row rule (${plan.frontRows}${plan.frontRowsOut ? `, first ${plan.frontRowsOut} rows out` : ''}); "value" = best seat score minus "cost" (time, day, theater, by priority "${plan.priority}"); "openUsable" counts open non-accessibility seats and "furthestOpenBack" is how far back the furthest one is):\n${JSON.stringify(forClaude)}\n\nEvery showtime listed at each theater and day that was checked (time, format from AMC's labels, [section label]):\n${JSON.stringify(listings)}\n\nDays in the plan that were NOT checked: ${notChecked.length ? `${notChecked.join(', ')} (${stopReason})` : 'none'}.${plan.dolby === 'required' ? ' Only Dolby showtimes had their seat maps read.' : ''}\n\nShowtimes that fit but whose seat maps were NOT read (reason in brackets): ${unopened.length ? unopened.join('; ') : 'none'}. You may mention one as a fallback, but say its seats weren't checked.\n\nCoverage, counted by the app: ${coverageLine} Never say or imply that everything was checked unless this says "all of them". If something wasn't read, say what in "checked".\n\nGive the answer. Use only showtimeIds from the list above. "endsAt" is when they walk out (listed start + ~25 min of trailers + the runtime): use it for calendar fit and how late they get out. The user reads this at a glance on a phone: keep every field as short as its description says, and don't repeat in the note what the cards already show.`,
+        `${asked}\n\nYour plan: ${JSON.stringify({ ...plan, askUser: undefined })}${cache.title ? `\n\nOn AMC the movie is listed as "${cache.title}": use that title.` : ''}\n\nCalendar around the checked days:\n${ignoreCalendar ? '(the user asked not to use it)' : calendarOn ? calendarNear(calendar, checkedDays) || '(no events)' : '(not connected)'}\n\nWhat AMC showed (only showtimes at times the plan allows had their seat maps read; "best" lists the best blocks of ${plan.groupSize} seats together under the plan's front-row rule (${plan.frontRows}${plan.frontRowsOut ? `, first ${plan.frontRowsOut} rows out` : ''}); "value" = best seat score minus "cost" (time, day, theater, by priority "${plan.priority}"); "openUsable" counts open non-accessibility seats and "furthestOpenBack" is how far back the furthest one is):\n${JSON.stringify(forClaude)}\n\nEvery showtime listed at each theater and day that was checked (time, format from AMC's labels, [section label]):\n${JSON.stringify(listings)}\n\nDays in the plan that were NOT checked: ${notChecked.length ? `${notChecked.join(', ')} (${stopReason})` : 'none'}.${plan.dolby === 'required' ? ' Only Dolby showtimes had their seat maps read.' : ''}\n\nShowtimes that fit but whose seat maps were NOT read (reason in brackets): ${unopened.length ? unopened.join('; ') : 'none'}. You may mention one as a fallback, but say its seats weren't checked.${listings.length && listings.every((l) => !l.found) ? '\n\nThe movie is on NONE of the listings read: it may not be playing yet, or any more. Say that plainly in the headline; never imply other days or times would have it unless the data shows it.' : ''}\n\nCoverage, counted by the app: ${coverageLine} Never say or imply that everything was checked unless this says "all of them". If something wasn't read, say what in "checked".\n\nGive the answer. Use only showtimeIds from the list above. "endsAt" is when they walk out (listed start + ~25 min of trailers + the runtime): use it for calendar fit and how late they get out. The user reads this at a glance on a phone: keep every field as short as its description says, and don't repeat in the note what the cards already show.`,
         ANSWER_SCHEMA, 'medium', 'answer')));
     }
     live();
@@ -2417,12 +2463,23 @@ async function search(trigger = 'unknown') {
       ranked: (state.ranked || []).slice(0, 12).map((r) => r.t) };
     // What this search assumed, so a follow-up keeps it unless the user changes it.
     turn.planned = { priority: plan.priority, calendar: plan.calendar, weekdayTimes: plan.weekdayTimes, weekendTimes: plan.weekendTimes, frontRows: plan.frontRows, frontRowsOut: plan.frontRowsOut, format: plan.format, groupSize: plan.groupSize, depth, readBack: plan.readBack };
-    const alternatives = answer.alternatives || [];
+    const foundAny = listings.reduce((n, l) => n + (l.found || 0), 0);
+    const facts = {
+      movie: cache.title || plan.movie, found: foundAny,
+      inWindow: listings.reduce((n, l) => n + (l.inWindow || 0), 0), fit: listings.reduce((n, l) => n + (l.fit || 0), 0),
+      good: state.options.filter((o) => o.view && /Great|Good/.test(o.view.grade)).length,
+      theatersChecked: new Set(listings.map((l) => l.theater)).size, allTheaters: THEATERS.length,
+      onList: watchFind(loadWatch(), cache.title || plan.movie) >= 0,
+      opens: ((catalogInfo(cache.title || plan.movie) || {}).release) || '',
+    };
+    report.broadenFacts = facts;
+    const weak = !facts.good;
+    const alternatives = weak ? mergeChips(broadenChips(plan, facts), answer.alternatives || []) : (answer.alternatives || []);
     if (!complete) {
       const rest = [...notReadList.map((u) => u.replace(/ \(not read:.*\)$/, '')), ...notChecked.map((d) => `all of ${d}`)];
       alternatives.unshift({ label: `Check the ${rest.length} not read`, ask: `Read every showtime you skipped or guessed was full, no guessing, same settings: ${rest.slice(0, 40).join('; ')}` });
     }
-    Object.assign(state, { headline: answer.headline, note: answer.note, readBack: plan.readBack || [], altLabel: '', checked: [coverageLine, ...(answer.checked || [])], alternatives: alternatives.slice(0, 4), log: [], sub: '', done: true, reload: false, debug: true });
+    Object.assign(state, { headline: answer.headline, note: answer.note, readBack: plan.readBack || [], altLabel: weak ? 'Broaden the search' : '', checked: [foundAny || !listings.length ? coverageLine : `Not on any listing: ${listings.length} theater-days checked.`, ...(answer.checked || [])], alternatives: alternatives.slice(0, 5), log: [], sub: '', done: true, reload: false, debug: true });
     (report.coverage = report.coverage || {}).lastSearch = coverageLine;
     syncWatchState();
     await draw();
