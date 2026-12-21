@@ -104,3 +104,17 @@ test('the Claude proxy still answers POST / as before', async () => {
   const res = await worker.fetch(new Request('https://w.example/', { method: 'POST', body: '{}', headers: { 'x-seat-scout-code': 'short' } }), env());
   assert.strictEqual(res.status, 401);
 });
+
+test('films sent later in the day are looked up, at most every 6 hours', async () => {
+  let calls = 0;
+  const { worker } = load(async (...a) => { calls++; return claudeReply('{"movies":[{"title":"The Debut","genre":"Drama","rt":80}],"comingSoon":[]}')(...a); });
+  const e = env();
+  e.kv.set('shared:catalog', JSON.stringify({ at: Date.now(), now: [{ title: 'Behemoth' }, { title: 'The Debut' }], soon: [] }));
+  e.kv.set('shared:info', JSON.stringify({ at: Date.now() - 3600000, lastTry: Date.now() - 7 * 3600000, movies: { Behemoth: { genre: 'Horror', rt: 88, at: Date.now() } }, soon: [] }));
+  const r = await (await worker.fetch(req('/shared/info', { method: 'POST', owner: OWNER }), e)).json();
+  assert.strictEqual(calls, 1);
+  assert.deepStrictEqual(Object.keys(r.info.movies).sort(), ['Behemoth', 'The Debut']);
+  // Everything known now: no new lookup.
+  await worker.fetch(req('/shared/info', { method: 'POST', owner: OWNER }), e);
+  assert.strictEqual(calls, 1);
+});
