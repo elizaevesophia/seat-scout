@@ -152,10 +152,13 @@ function parseInfo(text, prev, now) {
 async function runInfo(env, force = false) {
   const prev = (await env.SEATSCOUT.get('shared:info', 'json')) || null;
   const now = Date.now();
-  if (!force && prev && (now - (prev.at || 0) < INFO_FRESH_MS || now - (prev.lastTry || 0) < INFO_RETRY_MS)) return prev;
-  await env.SEATSCOUT.put('shared:info', JSON.stringify({ ...(prev || { at: 0, movies: {}, soon: [] }), lastTry: now }));
   const cat = (await env.SEATSCOUT.get('shared:catalog', 'json')) || { now: [], soon: [] };
   const titles = [...new Set([...(cat.now || []), ...(cat.soon || [])].map((x) => x.title))].slice(0, 70);
+  // Films sent since the last lookup (a longer list later in the day) are looked up then too.
+  const missing = prev ? titles.filter((t) => !(prev.movies || {})[t]) : titles;
+  const fresh = prev && now - (prev.at || 0) < INFO_FRESH_MS && !missing.length;
+  if (!force && prev && (fresh || now - (prev.lastTry || 0) < INFO_RETRY_MS)) return prev;
+  await env.SEATSCOUT.put('shared:info', JSON.stringify({ ...(prev || { at: 0, movies: {}, soon: [] }), lastTry: now }));
   const messages = [{ role: 'user', content: infoPrompt(titles, ymdUTC(new Date())) }];
   let container = null, res = null, cost = 0;
   for (let turn = 0; turn < 4; turn++) {
@@ -181,9 +184,9 @@ async function runInfo(env, force = false) {
   await env.SEATSCOUT.put(usageKey, JSON.stringify({ calls: u.calls + 1, usd: round(u.usd + cost) }));
   if (!res || res.type === 'error') throw new Error(`Claude: ${(res && res.error && res.error.message) || 'no reply'}`);
   const text = (res.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
-  const fresh = { ...parseInfo(text, prev, now), lastTry: now };
-  await env.SEATSCOUT.put('shared:info', JSON.stringify(fresh));
-  return fresh;
+  const got = { ...parseInfo(text, prev, now), lastTry: now };
+  await env.SEATSCOUT.put('shared:info', JSON.stringify(got));
+  return got;
 }
 
 // Is this the owner's phone? Wrong guesses count toward the same hourly lockout as invite codes.

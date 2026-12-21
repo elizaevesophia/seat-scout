@@ -31,3 +31,23 @@ test('reads titles, release dates and runtimes from a movie list page', { skip: 
     assert.match(r.soonHref, /\/movies\/coming-soon$/, 'finds AMC’s own Coming Soon link');
   } finally { await browser.close(); }
 });
+
+test('finds the next page of a list split into pages', { skip: !chromium && 'playwright not installed' }, async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    const html = (n, next) => `<html><body>${[1, 2, 3].map((i) => `<div><a href="/movies/film-${n}${i}-9${n}${i}"><h3>Film ${n}${i}</h3></a></div>`).join('')}
+      <nav><a href="/movies?availability=NOW_PLAYING&page=${n - 1}">${n - 1}</a>${next ? `<a href="/movies?availability=NOW_PLAYING&page=${n + 1}">${n + 1}</a>` : ''}</nav></body></html>`;
+    await page.route('https://amc.test/**', (r) => { const n = Number(new URL(r.request().url()).searchParams.get('page') || 1); r.fulfill({ contentType: 'text/html', body: html(n, n < 3) }); });
+    await page.goto('https://amc.test/movies?availability=NOW_PLAYING&page=1');
+    let r = JSON.parse(await page.evaluate(`(${reader.toString()})()`));
+    assert.strictEqual(r.movies.length, 3);
+    assert.match(r.nextHref, /page=2$/);
+    await page.goto(r.nextHref);
+    r = JSON.parse(await page.evaluate(`(${reader.toString()})()`));
+    assert.match(r.nextHref, /page=3$/, 'skips the link back to page 1');
+    await page.goto(r.nextHref);
+    r = JSON.parse(await page.evaluate(`(${reader.toString()})()`));
+    assert.strictEqual(r.nextHref, '', 'last page');
+  } finally { await browser.close(); }
+});
