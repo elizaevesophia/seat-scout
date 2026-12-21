@@ -47,10 +47,10 @@ const SCHEMAS = [
 ];
 // How each kind of Seat Scout request begins.
 const SYSTEM_PREFIXES = ['You plan movie outings', 'You read messages typed into Seat Scout'];
-// The once-a-day genres & Rotten Tomatoes lookup (1.56+): plain text answer,
-// web search only, at most this many searches, sent again after a pause.
+// The daily genres & Rotten Tomatoes lookup runs here (runInfo), not through
+// the proxy: phones can't send web-search requests, so an invite code can't
+// be used to run open-ended searches on the server's key.
 const INFO_PREFIX = 'You look up movie facts for Seat Scout';
-const MAX_SEARCHES = 6;
 const SEARCH_USD = 0.01; // $10 per 1,000 searches
 
 // Shared lists.
@@ -67,10 +67,21 @@ const err = (status, type, message) => json({ type: 'error', error: { type, mess
 const hourKey = () => new Date().toISOString().slice(0, 13);
 const round = (n) => Math.round(n * 10000) / 10000;
 
-async function bump(env, key, by = 1) {
-  const n = Number(await env.SEATSCOUT.get(key)) || 0;
-  await env.SEATSCOUT.put(key, String(n + by), { expirationTtl: 7200 });
-  return n + by;
+// Wrong codes are counted in memory, not in KV: KV allows only so many writes
+// a day, and counting there would let anyone with many internet addresses
+// (an IPv6 connection has billions) use them up and stop Seat Scout for
+// everyone. Codes are long and random, so this lockout only slows guessing.
+const badTries = new Map();
+const addrOf = (request) => {
+  const ip = request.headers.get('cf-connecting-ip') || 'unknown';
+  return ip.includes(':') ? ip.split(':').slice(0, 4).join(':') : ip; // IPv6: per /64
+};
+const badKeyOf = (request) => `${addrOf(request)}|${hourKey()}`;
+const tooManyBad = (request) => (badTries.get(badKeyOf(request)) || 0) >= BAD_CODES_PER_HOUR;
+function noteBad(request) {
+  if (badTries.size > 10000) badTries.clear();
+  const k = badKeyOf(request);
+  badTries.set(k, (badTries.get(k) || 0) + 1);
 }
 
 // Only Seat Scout's own requests, rebuilt field by field so nothing else gets through.
@@ -87,23 +98,6 @@ function sanitize(body, allowFast) {
   };
   if (EFFORTS.includes(oc.effort)) out.output_config.effort = oc.effort;
   if (body.fallbacks === 'default') out.fallbacks = 'default';
-  if (body.system.startsWith(INFO_PREFIX)) {
-    // Movie facts: exactly one web search tool, no answer format. A paused
-    // search comes back as user, assistant(, user, assistant...) with the
-    // assistant turns being Claude's own earlier output, ending on assistant.
-    const t = Array.isArray(body.tools) && body.tools.length === 1 && body.tools[0];
-    if (!t || t.type !== 'web_search_20260318' || t.name !== 'web_search') return null;
-    if (msgs.length > 7) return null;
-    for (let i = 1; i < msgs.length; i++) {
-      if (msgs[i].role !== (i % 2 ? 'assistant' : 'user') || !Array.isArray(msgs[i].content)) return null;
-    }
-    if (msgs.length > 1 && msgs[msgs.length - 1].role !== 'assistant') return null;
-    out.tools = [{ type: 'web_search_20260318', name: 'web_search', max_uses: Math.min(Number(t.max_uses) || MAX_SEARCHES, MAX_SEARCHES) }];
-    out.messages = msgs.map((m) => ({ role: m.role, content: m.content }));
-    if (typeof body.container === 'string' && body.container.length < 200) out.container = body.container;
-    if (!Object.keys(out.output_config).length) delete out.output_config;
-    return out;
-  }
   if (!SYSTEM_PREFIXES.some((p) => body.system.startsWith(p)) || msgs.length !== 1 || body.tools) return null;
   const schema = oc.format && oc.format.type === 'json_schema' && oc.format.schema;
   if (!schema || schema.type !== 'object' || !schema.properties) return null;
@@ -149,6 +143,8 @@ function details(m) {
   Object.keys(d).forEach((k) => { if (!d[k] || (Array.isArray(d[k]) && !d[k].length)) delete d[k]; });
   return d;
 }
+// Text found on the web reaches every phone and the planner's prompt: one short line, no control characters.
+const line = (v, n) => String(v == null ? '' : v).replace(/[\u0000-\u001f\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
 const extractJson = (text) => JSON.parse((/\{[\s\S]*\}/.exec(String(text).replace(/```json|```/g, '')) || ['{}'])[0]);
 // Claude's reply, merged into what was known before. A blank never erases a
 // value found earlier.
@@ -158,14 +154,14 @@ function parseInfo(text, prev, now) {
   Object.entries((prev && prev.movies) || {}).forEach(([t, m]) => { if (m && now - (m.at || 0) < INFO_KEEP_MS) movies[t] = m; });
   const put = (m) => {
     if (!m || typeof m.title !== 'string' || !m.title.trim()) return;
-    const t = m.title.trim().slice(0, 150), old = movies[t] || {};
-    movies[t] = { genre: String(m.genre || old.genre || '').slice(0, 40), lang: String(m.lang || old.lang || '').slice(0, 30),
+    const t = line(m.title, 150), old = movies[t] || {};
+    movies[t] = { genre: line(m.genre || old.genre, 40), lang: line(m.lang || old.lang, 30),
       rt: Number.isFinite(m.rt) ? m.rt : (Number.isFinite(old.rt) ? old.rt : null), at: now, ...details(old), ...details(m) };
   };
   (j.movies || []).forEach(put);
   (j.comingSoon || []).forEach(put);
   const soon = (j.comingSoon || []).filter((m) => m && typeof m.title === 'string' && /^\d{4}-\d\d-\d\d$/.test(m.opens || ''))
-    .map((m) => ({ title: m.title.trim().slice(0, 150), release: m.opens })).sort((a, b) => a.release.localeCompare(b.release));
+    .map((m) => ({ title: line(m.title, 150), release: m.opens })).sort((a, b) => a.release.localeCompare(b.release));
   if (!(j.movies || []).length && !soon.length) throw new Error('no movie facts in the reply');
   return { v: INFO_VERSION, at: now, movies, soon };
 }
@@ -174,7 +170,7 @@ function mergeScores(info, text, now) {
   let found = 0;
   (j.movies || []).forEach((m) => {
     if (!m || typeof m.title !== 'string' || !Number.isFinite(m.rt) || m.rt < 0 || m.rt > 100) return;
-    const t = Object.keys(info.movies).find((k) => k.toLowerCase() === m.title.trim().toLowerCase()) || m.title.trim().slice(0, 150);
+    const t = Object.keys(info.movies).find((k) => k.toLowerCase() === line(m.title, 150).toLowerCase()) || line(m.title, 150);
     info.movies[t] = { ...(info.movies[t] || { genre: '', lang: '' }), rt: m.rt, at: now };
     found++;
   });
@@ -232,8 +228,8 @@ async function runInfo(env, force = false) {
   return got;
 }
 
-// Is this the owner's phone? Wrong guesses count toward the same hourly lockout as invite codes.
-async function isOwner(request, env, badKey) {
+// Is this the owner's phone? (Constant-time compare.)
+function isOwner(request, env) {
   const given = (request.headers.get('x-seat-scout-owner') || '').trim();
   const want = String(env.OWNER_CODE || '');
   if (want.length >= MIN_CODE_LENGTH && given.length === want.length) {
@@ -241,7 +237,6 @@ async function isOwner(request, env, badKey) {
     for (let i = 0; i < want.length; i++) diff |= want.charCodeAt(i) ^ given.charCodeAt(i);
     if (!diff) return true;
   }
-  await bump(env, badKey);
   return false;
 }
 
@@ -251,9 +246,13 @@ async function shared(request, env, path) {
     return json({ catalog: catalog || null, info: info || null });
   }
   if (request.method !== 'POST' || !['/shared/catalog', '/shared/info', '/shared/check'].includes(path)) return err(404, 'not_found_error', 'Seat Scout proxy');
-  const badKey = `bad:${request.headers.get('cf-connecting-ip') || 'unknown'}:${hourKey()}`;
-  if ((Number(await env.SEATSCOUT.get(badKey)) || 0) >= BAD_CODES_PER_HOUR) return err(429, 'rate_limit_error', 'Too many wrong codes. Try again in an hour.');
-  if (!(await isOwner(request, env, badKey))) return err(401, 'authentication_error', 'Only the owner’s phone can update the shared lists.');
+  // The right code always gets through, so someone guessing from the same
+  // address (a shared carrier or Wi-Fi address) can't lock the owner out.
+  if (!isOwner(request, env)) {
+    if (tooManyBad(request)) return err(429, 'rate_limit_error', 'Too many wrong codes. Try again in an hour.');
+    noteBad(request);
+    return err(401, 'authentication_error', 'Only the owner’s phone can update the shared lists.');
+  }
   if (path === '/shared/check') return json({ ok: true });
   if (path === '/shared/catalog') {
     const raw = await request.text();
@@ -261,6 +260,12 @@ async function shared(request, env, path) {
     let c = null;
     try { c = cleanCatalog(JSON.parse(raw)); } catch (e) { c = null; }
     if (!c) return err(400, 'invalid_request_error', 'Expected {now:[{title}], soon:[{title}]}.');
+    // A read that came back with far fewer films than today's copy is most
+    // likely a page that didn't finish loading: keep the fuller one.
+    const old = await env.SEATSCOUT.get('shared:catalog', 'json');
+    if (old && Date.now() - old.at < 20 * 3600000 && c.now.length * 2 < (old.now || []).length && request.headers.get('x-seat-scout-replace') !== 'yes') {
+      return err(409, 'invalid_request_error', `Kept today’s list (${old.now.length} films): this read found only ${c.now.length}.`);
+    }
     const saved = { at: Date.now(), ...c };
     await env.SEATSCOUT.put('shared:catalog', JSON.stringify(saved));
     return json({ ok: true, at: saved.at, now: c.now.length, soon: c.soon.length });
@@ -271,7 +276,7 @@ async function shared(request, env, path) {
 
 export default {
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(runInfo(env).catch(() => {}));
+    ctx.waitUntil(runInfo(env).catch((e) => console.error('daily movie lookup failed:', String(e.message || e))));
   },
 
   async fetch(request, env) {
@@ -282,25 +287,14 @@ export default {
     // Guessing codes: each address gets a few wrong tries an hour. A valid code
     // always gets through, so someone whose phone kept sending an old code
     // isn't locked out once they enter the new one.
-    const ip = request.headers.get('cf-connecting-ip') || 'unknown';
-    const badKey = `bad:${ip}:${hourKey()}`;
     const code = (request.headers.get('x-seat-scout-code') || '').trim().toLowerCase();
     const friend = code.length >= MIN_CODE_LENGTH && /^[a-z0-9_-]+$/.test(code)
       ? await env.SEATSCOUT.get(`code:${code}`, 'json') : null;
     if (!friend || friend.active === false) {
-      if ((Number(await env.SEATSCOUT.get(badKey)) || 0) >= BAD_CODES_PER_HOUR) {
-        return err(429, 'rate_limit_error', 'Too many wrong invite codes. Try again in an hour.');
-      }
-      await bump(env, badKey);
+      if (tooManyBad(request)) return err(429, 'rate_limit_error', 'Too many wrong invite codes. Try again in an hour.');
+      noteBad(request);
       return err(401, 'authentication_error', 'This invite code isn’t valid. Ask for a new one.');
     }
-
-    // Too many calls in an hour: a stuck loop or a leaked code.
-    const rateKey = `rate:${code}:${hourKey()}`;
-    if ((Number(await env.SEATSCOUT.get(rateKey)) || 0) >= CALLS_PER_HOUR) {
-      return err(429, 'rate_limit_error', 'Seat Scout is busy for this code. Try again in an hour.');
-    }
-    await bump(env, rateKey);
 
     const raw = await request.text();
     if (raw.length > MAX_BODY_BYTES) return err(400, 'invalid_request_error', 'Request too large.');
@@ -314,10 +308,15 @@ export default {
     const usageKey = `usage:${code}:${month}`;
     const cap = friend.capUsd ?? DEFAULT_CAP_USD;
     const [hin, hout] = PRICES[body.speed === 'fast' ? 'fast' : 'standard'];
-    const hold = round((raw.length / 3) * hin / 1e6 + body.max_tokens * hout / 1e6 + (body.tools ? MAX_SEARCHES * SEARCH_USD : 0));
+    const hold = round((raw.length / 3) * hin / 1e6 + body.max_tokens * hout / 1e6);
     const before = (await env.SEATSCOUT.get(usageKey, 'json')) || { calls: 0, usd: 0 };
     if (before.usd + hold > cap) return err(429, 'rate_limit_error', `This month’s Seat Scout limit ($${cap}) is used up. It resets on the 1st.`);
-    await env.SEATSCOUT.put(usageKey, JSON.stringify({ ...before, usd: round(before.usd + hold) }));
+    // Too many calls in an hour: a stuck loop or a leaked code. Counted in the
+    // same record as the money, so each call costs two KV writes, not three.
+    const hour = hourKey();
+    const hourCalls = before.hour === hour ? before.hourCalls || 0 : 0;
+    if (hourCalls >= CALLS_PER_HOUR) return err(429, 'rate_limit_error', 'Seat Scout is busy for this code. Try again in an hour.');
+    await env.SEATSCOUT.put(usageKey, JSON.stringify({ ...before, usd: round(before.usd + hold), hour, hourCalls: hourCalls + 1 }));
 
     let out = null, status = 502;
     try {
@@ -333,6 +332,8 @@ export default {
       });
       status = res.status;
       out = await res.json();
+    } catch (e) {
+      out = null; // Claude unreachable, or not JSON: answered below
     } finally {
       // Swap the hold for what the call really cost (nothing, if it failed).
       let cost = 0;
@@ -341,9 +342,12 @@ export default {
         cost = (out.usage.input_tokens * pin + out.usage.output_tokens * pout) / 1e6
           + ((out.usage.server_tool_use && out.usage.server_tool_use.web_search_requests) || 0) * SEARCH_USD;
       }
-      const now = (await env.SEATSCOUT.get(usageKey, 'json')) || { calls: 0, usd: hold };
-      await env.SEATSCOUT.put(usageKey, JSON.stringify({ calls: now.calls + (cost ? 1 : 0), usd: round(Math.max(0, now.usd - hold + cost)) }));
+      try {
+        const now = (await env.SEATSCOUT.get(usageKey, 'json')) || { calls: 0, usd: hold };
+        await env.SEATSCOUT.put(usageKey, JSON.stringify({ ...now, calls: (now.calls || 0) + (cost ? 1 : 0), usd: round(Math.max(0, now.usd - hold + cost)) }));
+      } catch (e) { /* the hold stays counted: errs toward the cap */ }
     }
+    if (!out) return err(502, 'api_error', 'Couldn’t reach Claude. Try again.');
 
     // The server's own key failing must not look like a bad invite code
     // (Seat Scout forgets the code on authentication errors).
