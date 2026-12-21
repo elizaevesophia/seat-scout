@@ -26,11 +26,16 @@ AMC's seat page with the seats selected, and you tap Continue yourself.
 Then type something like “Wicked with Sam this weekend”. Keep Scriptable open
 while it works (about a minute).
 
-**To watch:** save movies for later by typing “add Dune to my list”, or tap
-**+ To watch** on any search. They show on the start screen; tap one to find
-seats. Whenever Seat Scout reads AMC's listings it notes which saved movies are
-playing, and where. The list is kept in Files › iCloud Drive › Scriptable ›
-“Seat Scout watchlist.json”.
+**To watch:** save movies for later by typing them in any way you like
+(“Hunger Games and Behemoth”, “add Dune to my list”), with **+ Add movies**, or
+**+ To watch** on any search. Each message is read first by a quick Claude call
+that tells a seat search from a list change and names each film precisely.
+Saved movies show on the start screen; tap one to find seats. The list is kept
+in Files › iCloud Drive › Scriptable › “Seat Scout watchlist.json”.
+
+**In theaters & coming soon:** a folded section on the start screen, read from
+AMC's own Now Playing and Coming Soon pages on your phone (at most every 12
+hours). Tap a playing movie for seats, or **+** to save it.
 
 The loader downloads the latest `seat-scout.js` from this repository each time
 it opens, so you get updates without re-pasting. It keeps the last copy for
