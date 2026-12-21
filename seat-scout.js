@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.61';
+const VERSION = '1.62';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -398,7 +398,10 @@ const CATALOG_FRESH_H = 24;   // AMC's lists: read at most once a day
 const CATALOG_RETRY_H = 3;    // after a failed read, wait this long before trying again
 const CATALOG_URLS = {
   now: [`${BASE}/movies?availability=NOW_PLAYING`, `${BASE}/movies`],
-  soon: [`${BASE}/movies?availability=COMING_SOON`, `${BASE}/movies/coming-soon`],
+  // AMC's own "Coming soon" link is followed when the Now Playing page has one.
+  // Guessed addresses are not tried: on AMC's site today they either time out
+  // (30s) or show Now Playing again, and the daily web lookup covers coming soon.
+  soon: [],
 };
 const catalogPath = () => { const fm = FileManager.local(); return fm.joinPath(fm.documentsDirectory(), 'seat-scout-catalog.json'); };
 let catalogMem = null, catalogBusy = null, catalogOpen = false, catalogStatus = '';
@@ -414,7 +417,7 @@ function catalogForPlan() {
   const c = loadCatalog();
   const soon = soonList();
   if (!c || (!(c.now || []).length && !soon.length)) return '';
-  return `\n\nAMC lists (read on this phone ${Math.round((Date.now() - c.at) / 3600000)}h ago). Now playing: ${(c.now || []).map((x) => x.title).join('; ') || '(unknown)'}. Coming soon: ${soon.map((x) => `${x.title}${x.release ? ` (opens ${x.release})` : ''}`).join('; ') || '(none)'}. If the movie is coming soon, plan days from its opening.`;
+  return `\n\nAMC lists (read from AMC ${Math.round((Date.now() - c.at) / 3600000)}h ago). Now playing: ${(c.now || []).map((x) => x.title).join('; ') || '(unknown)'}. Coming soon: ${soon.map((x) => `${x.title}${x.release ? ` (opens ${x.release})` : ''}`).join('; ') || '(none)'}. If the movie is coming soon, plan days from its opening.`;
 }
 function catalogTitles() { const c = loadCatalog() || {}; return [...(c.now || []), ...soonList()].map((x) => x.title); }
 function catalogInfo(title) {
@@ -698,7 +701,9 @@ async function refreshInfo(force = false) {
       try { const r = await postShared('/shared/info'); if (r && r.info && r.info.at) { sharedMem = null; return useShared(r.info); } } catch (e) { report.sharedInfo = `failed: ${String(e.message || e).slice(0, 120)}`; }
     }
     // The server has nothing recent: look them up on this phone, as before 1.57.
+    // Only with your own key: the server doesn't pass web searches on for invite codes.
     if (si && si.at && Date.now() - si.at < SHARED_INFO_STALE_H * 3600000) return useShared(si);
+    if (isInviteCode(runCtx.key)) return si && si.at ? useShared(si) : loadInfo();
     const text = await askClaudeSearch(runCtx.key,
       'You look up movie facts for Seat Scout, an app that finds AMC seats in New York. Be accurate: leave a field empty rather than guess.',
       `Today is ${stamp(new Date())}.\n\nFilms (from AMC's lists and the user's to-watch list):\n${titles.map((t) => `- ${t}`).join('\n') || '(none yet)'}\n\nFor each film: its main genres (one or two, e.g. "Sci-fi, action"), its original language (e.g. "English", "Hindi"), and its Rotten Tomatoes Tomatometer score as a whole number (null if it has no score yet or you can't find it: never estimate).\n\nAlso list up to 15 films opening in US theaters over the next 8 weeks (wide releases first): exact title, opening date, genres, original language, and Tomatometer if it already has one.\n\nUse few searches (you have ${INFO_SEARCHES}): a current box-office or Rotten Tomatoes roundup, and an upcoming release calendar.\n\nReply with only this JSON, no other text:\n{"movies":[{"title":"","genre":"","lang":"","rt":null}],"comingSoon":[{"title":"","opens":"YYYY-MM-DD","genre":"","lang":"","rt":null}]}`);
@@ -1233,7 +1238,8 @@ async function reserve(i) {
     const got = [], taken = [];
     for (const name of p.seats || []) {
       const r = await withTimeout(wv.evaluateJavaScript(`(function(){
-        var el=document.querySelector('[aria-label*="Seat Selection" i] input[name="${name}"]');
+        var want=${JSON.stringify(String(name))};
+        var el=[].slice.call(document.querySelectorAll('[aria-label*="Seat Selection" i] input')).filter(function(x){return x.name===want;})[0];
         if(!el||el.disabled)return 'taken';
         if(!el.checked)el.click();
         return 'ok';})()`, false), 5000, 'Selecting seats');

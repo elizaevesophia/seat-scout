@@ -19,15 +19,11 @@ test('plan, title, answer and message-reading requests pass', () => {
   assert.strictEqual(title.speed, 'fast');
 });
 
-test('movie facts: one web search tool, capped, paused turns allowed', () => {
+test('web search requests are not passed on (the server does the daily lookup itself)', () => {
   const base = { model: M, system: 'You look up movie facts for Seat Scout, an app', output_config: { effort: 'low' },
-    tools: [{ type: 'web_search_20260318', name: 'web_search', max_uses: 50 }] };
-  const first = sanitize({ ...base, messages: [{ role: 'user', content: 'films' }] }, false);
-  assert.strictEqual(first.tools[0].max_uses, 6);
-  assert.ok(!first.output_config.format);
-  const resumed = sanitize({ ...base, container: 'c_1', messages: [{ role: 'user', content: 'films' }, { role: 'assistant', content: [{ type: 'text', text: '…' }] }] }, false);
-  assert.strictEqual(resumed.messages.length, 2);
-  assert.strictEqual(resumed.container, 'c_1');
+    tools: [{ type: 'web_search_20260318', name: 'web_search', max_uses: 5 }], messages: [{ role: 'user', content: 'films' }] };
+  assert.strictEqual(sanitize(base, false), null);
+  assert.strictEqual(sanitize({ ...base, system: 'You plan movie outings and also search the web' }, false), null);
 });
 
 test('anything else is refused', () => {

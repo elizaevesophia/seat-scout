@@ -60,11 +60,55 @@ test('only the owner can send lists; anyone can read them', async () => {
   assert.strictEqual(got.info, null);
 });
 
-test('wrong owner codes lock the address out for the hour', async () => {
+test('wrong owner codes lock the address out, but never the right code, and write nothing', async () => {
   const { worker } = load();
   const e = env();
   for (let i = 0; i < 10; i++) await worker.fetch(req('/shared/check', { method: 'POST', owner: 'nope-nope-nope-nope' }), e);
-  assert.strictEqual((await worker.fetch(req('/shared/check', { method: 'POST', owner: OWNER }), e)).status, 429);
+  assert.strictEqual((await worker.fetch(req('/shared/check', { method: 'POST', owner: 'nope-nope-nope-nope' }), e)).status, 429);
+  assert.strictEqual((await worker.fetch(req('/shared/check', { method: 'POST', owner: OWNER }), e)).status, 200, 'right code still works');
+  assert.strictEqual(e.kv.size, 0, 'no KV writes for wrong codes');
+});
+
+test('IPv6 addresses in the same /64 share one lockout', async () => {
+  const { worker } = load();
+  const e = env();
+  const from = (n) => new Request('https://w.example/', { method: 'POST', body: '{}', headers: { 'x-seat-scout-code': 'wrong-code-12345', 'cf-connecting-ip': `2001:db8:1:2::${n}` } });
+  for (let i = 0; i < 10; i++) await worker.fetch(from(i), e);
+  assert.strictEqual((await worker.fetch(from(999), e)).status, 429);
+  assert.strictEqual(e.kv.size, 0);
+});
+
+test('a much shorter list does not replace today’s fuller one', async () => {
+  const { worker } = load();
+  const e = env();
+  const films = (n) => ({ now: Array.from({ length: n }, (_, i) => ({ title: `Film ${i}` })) });
+  assert.strictEqual((await worker.fetch(req('/shared/catalog', { method: 'POST', owner: OWNER, body: films(30) }), e)).status, 200);
+  assert.strictEqual((await worker.fetch(req('/shared/catalog', { method: 'POST', owner: OWNER, body: films(8) }), e)).status, 409);
+  assert.strictEqual(JSON.parse(e.kv.get('shared:catalog')).now.length, 30);
+  assert.strictEqual((await worker.fetch(req('/shared/catalog', { method: 'POST', owner: OWNER, body: films(25) }), e)).status, 200);
+});
+
+test('invite-code calls: two KV writes each, hourly limit, and Claude being unreachable is a clean error', async () => {
+  let fail = false;
+  const { worker } = load(async () => { if (fail) throw new Error('network down'); return claudeReply('{"title":"x","why":"y"}')(); });
+  const e = env();
+  const CODE = 'friend-code-123456';
+  e.kv.set(`code:${CODE}`, JSON.stringify({ name: 'Sam', capUsd: 50 }));
+  let writes = 0; const put = e.SEATSCOUT.put; e.SEATSCOUT.put = async (k, v) => { writes++; return put(k, v); };
+  const call = () => worker.fetch(new Request('https://w.example/', { method: 'POST', headers: { 'x-seat-scout-code': CODE, 'cf-connecting-ip': '1.2.3.4' },
+    body: JSON.stringify({ model: 'claude-opus-5-5', max_tokens: 100, system: 'You plan movie outings for one person', messages: [{ role: 'user', content: 'x' }],
+      output_config: { effort: 'low', format: { type: 'json_schema', schema: { type: 'object', properties: { title: {}, why: {} } } } } }) }), e);
+  assert.strictEqual((await call()).status, 200);
+  assert.strictEqual(writes, 2);
+  fail = true;
+  const r = await call();
+  assert.strictEqual(r.status, 502);
+  assert.match((await r.json()).error.message, /Couldn’t reach Claude/);
+  const u = JSON.parse(e.kv.get(`usage:${CODE}:${new Date().toISOString().slice(0, 7)}`));
+  assert.strictEqual(u.hourCalls, 2);
+  assert.ok(u.usd < 0.05, 'the failed call’s hold was released');
+  u.hourCalls = 40; e.kv.set(`usage:${CODE}:${new Date().toISOString().slice(0, 7)}`, JSON.stringify(u));
+  assert.strictEqual((await call()).status, 429);
 });
 
 test('the daily lookup runs once, is kept, and is counted', async () => {
