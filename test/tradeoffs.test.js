@@ -203,21 +203,22 @@ test('the far back row center is Good: a smaller picture, but straight on', () =
   assert.strictEqual(grade1(21, 25, 20, 12).grade, 'Good');
 });
 
-const { whyThese } = new Function('P', 'mins', `${block}\nreturn { whyThese };`)({}, () => 0);
+const { whyThese, beatenBy } = new Function('P', 'mins', `${block}\nreturn { whyThese, beatenBy };`)({}, () => 0);
 const pick = (grade) => ({ view: { grade } });
 
-test('why these: 3 Great picks, the rest skipped as ties', () => {
-  const notRead = Array.from({ length: 14 }, (_, i) => `Tue ${i} (not read: already had 3 Great seats, the top grade)`);
-  const t = whyThese({ scanned: [1, 2, 3], notReadList: notRead, notChecked: [], picks: [pick('Great'), pick('Great'), pick('Great')], depth: 'wide' });
-  assert.strictEqual(t, 'All 3 picks have Great seats, the top grade. Not read: 14 skipped because at best they could tie.');
+test('beaten: worse or equal on every count loses; a real trade-off survives', () => {
+  const s = (id, seat, time, place = 0) => ({ id, seat, time, day: 0, place, format: 0 });
+  const r = beatenBy([s('10am great', 0.9, 0.15), s('noon good', 0.8, 0), s('noon poor', 0.5, 0), s('10am good far', 0.8, 0.15, 0.1)]);
+  assert.deepStrictEqual(r, [null, null, 'noon good', '10am great']);
 });
 
-test('why these: everything read', () => {
-  const t = whyThese({ scanned: [1, 2, 3, 4], notReadList: [], notChecked: [], picks: [pick('Good')], depth: 'enough' });
-  assert.strictEqual(t, 'Read the seats for all 4 showtimes that fit: these are the best there are.');
+test('why these: counts what lost on every count and what was skipped', () => {
+  const notRead = Array.from({ length: 4 }, (_, i) => `Tue ${i} (not read: already had 3 Great seats, the top grade)`);
+  const t = whyThese({ read: 9, beaten: 6, notReadList: notRead, notChecked: [], picks: [pick('Great'), pick('Good'), pick('Great')] });
+  assert.strictEqual(t, 'Read the seats for 9 showtimes; 6 lost to another on every count (seat, time, day, theater). Each pick is best at something different. Not read: 4 skipped: their odds were lower and Great seats at good times were already found.');
 });
 
-test('why these: Good picks with unread showtimes say why each was skipped', () => {
-  const t = whyThese({ scanned: [1, 2], notReadList: ['a (not read: lower odds, beyond this search’s seat-map budget)', 'b (not read: same room had no good seats at other times that day)'], notChecked: ['2026-12-30'], picks: [pick('Good')], depth: 'enough' });
-  assert.strictEqual(t, 'Read the seats for 2 showtimes. Not read: 1 in rooms with no good seats left at other times; 1 at less likely times or theaters. 1 day not checked.');
+test('why these: one pick, nothing skipped', () => {
+  const t = whyThese({ read: 3, beaten: 2, notReadList: [], notChecked: ['2026-12-30'], picks: [pick('Good')] });
+  assert.strictEqual(t, 'Read the seats for 3 showtimes; 2 lost to another on every count (seat, time, day, theater). 1 day not checked.');
 });
