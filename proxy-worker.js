@@ -59,7 +59,7 @@ const INFO_FRESH_MS = 20 * 3600000;  // the daily lookup skips a run if one ran 
 const INFO_RETRY_MS = 6 * 3600000;   // and waits this long after a failed one
 const INFO_SEARCHES = 6;
 const SCORE_SEARCHES = 8;     // second pass, for scores the first one left blank
-const INFO_VERSION = 2;      // 2: adds each film's language; an older copy is looked up again
+const INFO_VERSION = 3;      // 2: each film's language; 3: details of coming films. An older copy is looked up again
 const INFO_KEEP_MS = 60 * 86400000;  // forget a film's facts after 60 days
 
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json' } });
@@ -135,11 +135,19 @@ function cleanCatalog(body) {
 
 const ymdUTC = (d) => d.toISOString().slice(0, 10);
 function infoPrompt(titles, today) {
-  return `Today is ${today}.\n\nFilms (from AMC's lists):\n${titles.map((t) => `- ${t}`).join('\n') || '(none yet)'}\n\nFor each film: its main genres (one or two, e.g. "Sci-fi, action"), its original language (e.g. "English", "Hindi", "Telugu"), and its Rotten Tomatoes Tomatometer score as a whole number (null only if it has no score yet or you can't find it: never estimate).\n\nAlso list up to 15 films opening in US theaters over the next 8 weeks (wide releases first): exact title, opening date, genres, and original language.\n\nUse your searches (you have ${INFO_SEARCHES}) on Rotten Tomatoes' current-releases pages, a box-office roundup, and an upcoming release calendar.\n\nReply with only this JSON, no other text:\n{"movies":[{"title":"","genre":"","lang":"","rt":null}],"comingSoon":[{"title":"","opens":"YYYY-MM-DD","genre":"","lang":""}]}`;
+  return `Today is ${today}.\n\nFilms (from AMC's lists):\n${titles.map((t) => `- ${t}`).join('\n') || '(none yet)'}\n\nFor each film: its main genres (one or two, e.g. "Sci-fi, action"), its original language (e.g. "English", "Hindi", "Telugu"), and its Rotten Tomatoes Tomatometer score as a whole number (null only if it has no score yet or you can't find it: never estimate).\n\nAlso list up to 15 films opening in US theaters over the next 8 weeks (wide releases first): exact title, opening date, genres, and original language.\n\nFor every film that hasn't opened yet (in either list), also give what would make a moviegoer want to see it:\n- "premise": one plain sentence of at most 15 words saying what it's about. Always give this when you can find it.\n- "studio": only a label that tells you something about the film (e.g. A24, Neon, Searchlight, Focus Features, Mubi, Pixar, Marvel Studios, Blumhouse, Studio Ghibli). Leave it empty for a general distributor (Sony, Universal, Warner Bros., Paramount, Lionsgate...) unless it's the studio's own franchise.\n- "director": only a director many moviegoers would know by name (e.g. Greta Gerwig, Denis Villeneuve, Jordan Peele). Otherwise empty.\n- "stars": at most two leads, only actors many moviegoers would know by name. Otherwise an empty list.\n- "basis": only when it matters, a few words like "Sequel to Dune: Part Two", "Based on the bestselling novel", "Remake of the 1982 film". Otherwise empty.\n- "buzz": only real festival or award attention, a few words like "Cannes Palme d'Or winner" or "Strong Venice reviews". Otherwise empty.\nWhen unsure whether someone counts as well known, leave it out. Never guess or invent.\n\nUse your searches (you have ${INFO_SEARCHES}) on Rotten Tomatoes' current-releases pages, a box-office roundup, and an upcoming release calendar.\n\nReply with only this JSON, no other text:\n{"movies":[{"title":"","genre":"","lang":"","rt":null,"premise":"","studio":"","director":"","stars":[],"basis":"","buzz":""}],"comingSoon":[{"title":"","opens":"YYYY-MM-DD","genre":"","lang":"","premise":"","studio":"","director":"","stars":[],"basis":"","buzz":""}]}\n(Leave the extra fields empty for films already playing.)`;
 }
 // Second pass: the Tomatometer of each film playing now that the first pass left blank.
 function scoresPrompt(titles, today) {
   return `Today is ${today}.\n\nFind the current Rotten Tomatoes Tomatometer score of each of these films, playing in US theaters now. Search Rotten Tomatoes for each one (several films can share a search). Use null only if Rotten Tomatoes really has no Tomatometer for it yet (too few reviews, or a re-release/event without its own page): never estimate.\n\n${titles.map((t) => `- ${t}`).join('\n')}\n\nReply with only this JSON, no other text:\n{"movies":[{"title":"","rt":null}]}`;
+}
+// What makes a coming film worth a look: kept only when Claude gave it.
+function details(m) {
+  const str = (v, n) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, n) : '');
+  const d = { premise: str(m.premise, 140), studio: str(m.studio, 40), director: str(m.director, 50), basis: str(m.basis, 70), buzz: str(m.buzz, 70),
+    stars: (Array.isArray(m.stars) ? m.stars : []).map((x) => str(x, 40)).filter(Boolean).slice(0, 2) };
+  Object.keys(d).forEach((k) => { if (!d[k] || (Array.isArray(d[k]) && !d[k].length)) delete d[k]; });
+  return d;
 }
 const extractJson = (text) => JSON.parse((/\{[\s\S]*\}/.exec(String(text).replace(/```json|```/g, '')) || ['{}'])[0]);
 // Claude's reply, merged into what was known before. A blank never erases a
@@ -152,7 +160,7 @@ function parseInfo(text, prev, now) {
     if (!m || typeof m.title !== 'string' || !m.title.trim()) return;
     const t = m.title.trim().slice(0, 150), old = movies[t] || {};
     movies[t] = { genre: String(m.genre || old.genre || '').slice(0, 40), lang: String(m.lang || old.lang || '').slice(0, 30),
-      rt: Number.isFinite(m.rt) ? m.rt : (Number.isFinite(old.rt) ? old.rt : null), at: now };
+      rt: Number.isFinite(m.rt) ? m.rt : (Number.isFinite(old.rt) ? old.rt : null), at: now, ...details(old), ...details(m) };
   };
   (j.movies || []).forEach(put);
   (j.comingSoon || []).forEach(put);

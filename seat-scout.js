@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.60';
+const VERSION = '1.61';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -729,12 +729,18 @@ function soonList() {
   return [...amc.map((x) => ({ ...x, from: 'amc' })), ...web.map((x) => ({ ...x, from: 'web' }))]
     .sort((a, b) => (a.release || '9999').localeCompare(b.release || '9999'));
 }
+// Coming films: who and what is behind it (only what's notable), and a one-line premise.
+function soonDetails(title) {
+  const i = infoFor(title) || {};
+  const who = [i.studio, i.director ? `Dir. ${i.director}` : '', (i.stars || []).join(', '), i.basis, i.buzz].filter(Boolean).join(' · ');
+  return { who, premise: i.premise || '' };
+}
 function catalogView() {
   const c = loadCatalog();
   const list = loadWatch();
   const on = (t) => watchFind(list, t) >= 0;
   // Coming soon shows just the opening date: there's no score before a film opens.
-  const row = (x, playing) => ({ t: x.title, on: on(x.title), playing,
+  const row = (x, playing) => ({ t: x.title, on: on(x.title), playing, ...(playing ? {} : soonDetails(x.title)),
     sub: (playing ? [String(x.runtime || '').toLowerCase(), infoLine(x.title)]
       : [releaseLabel(x.release) || (x.releaseText ? `opens ${x.releaseText}` : '')]).concat(on(x.title) ? ['on your list'] : []).filter(Boolean).join(' · ') });
   const nowRows = c ? (c.now || []).map((x) => row(x, true)) : [];
@@ -827,6 +833,7 @@ a.btn.sel{border-color:var(--red);color:var(--redText)}
 .box{border:1px solid var(--line);border-radius:14px;padding:10px 14px;margin:0 0 12px}
 .box ul{margin:0;padding-left:18px;color:var(--muted);font-size:15px}.box li{margin:3px 0}
 .rk a,.rk div.x{display:flex;align-items:center;gap:12px;padding:11px 2px;border-bottom:1px solid var(--line);color:inherit;text-decoration:none}
+.rk .s.who{color:#d4d4d4}.rk .s.pr{font-style:italic}
 .rk .w{flex:1;min-width:0}.rk .t{font-weight:700;font-size:15px}.rk .s{color:var(--muted);font-size:14px;margin-top:1px}
 .rk .go{color:var(--muted);font-size:20px;line-height:1}
 .rk .pips{flex:none;width:48px}
@@ -947,7 +954,7 @@ function render(s){
         sec[1].forEach(function(x){
           var row=el('div','x'),go=btn('',null,x.playing?'seatscout://ask/'+encodeURIComponent(x.t):'seatscout://cadd/'+encodeURIComponent(x.t));
           go.style.cssText='flex:1;min-width:0;border:0;padding:0';
-          var t=el('div','w');t.appendChild(el('div','t',x.t));if(x.sub)t.appendChild(el('div','s',x.sub));go.appendChild(t);
+          var t=el('div','w');t.appendChild(el('div','t',x.t));if(x.sub)t.appendChild(el('div','s',x.sub));if(x.who)t.appendChild(el('div','s who',x.who));if(x.premise)t.appendChild(el('div','s pr',x.premise));go.appendChild(t);
           row.appendChild(go);row.appendChild(btn('rm'+(x.on?' on':''),x.on?'✓':'+','seatscout://cadd/'+encodeURIComponent(x.t)));cl.appendChild(row);
         });
         m.appendChild(cl);
