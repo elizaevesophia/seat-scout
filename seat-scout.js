@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.58';
+const VERSION = '1.59';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -467,7 +467,8 @@ const CATALOG_READER = function () {
     var rel = /(?:releas\w*|opens?|opening|in theat\w*|arrives?|coming)\s*(?:on\s+)?(?:[a-z]+day,?\s+)?((?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:,?\s*\d{4})?)/i.exec(e.text)
       || /((?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:,?\s*\d{4})?)/i.exec(e.text);
     var rt = /\b\d\s*hrs?(?:\s*\d{1,2}\s*min)?|\b\d{2,3}\s*min\b/i.exec(e.text);
-    return { title: title, slug: slug, url: e.url, releaseText: rel ? rel[1] : '', runtime: rt ? rt[0] : '' };
+    var lg = /\b(hindi|telugu|tamil|malayalam|kannada|punjabi|marathi|bengali|gujarati)\b/i.exec(title + ' ' + e.text);
+    return { title: title, slug: slug, url: e.url, releaseText: rel ? rel[1] : '', runtime: rt ? rt[0] : '', lang: lg ? lg[1] : '' };
   });
   // AMC's own link to its Coming Soon list, so the app follows it instead of guessing.
   var soonHref = '';
@@ -700,11 +701,11 @@ async function refreshInfo(force = false) {
     if (si && si.at && Date.now() - si.at < SHARED_INFO_STALE_H * 3600000) return useShared(si);
     const text = await askClaudeSearch(runCtx.key,
       'You look up movie facts for Seat Scout, an app that finds AMC seats in New York. Be accurate: leave a field empty rather than guess.',
-      `Today is ${stamp(new Date())}.\n\nFilms (from AMC's lists and the user's to-watch list):\n${titles.map((t) => `- ${t}`).join('\n') || '(none yet)'}\n\nFor each film: its main genres (one or two, e.g. "Sci-fi, action"), and its Rotten Tomatoes Tomatometer score as a whole number (null if it has no score yet or you can't find it: never estimate).\n\nAlso list up to 15 films opening in US theaters over the next 8 weeks (wide releases first): exact title, opening date, genres, and Tomatometer if it already has one.\n\nUse few searches (you have ${INFO_SEARCHES}): a current box-office or Rotten Tomatoes roundup, and an upcoming release calendar.\n\nReply with only this JSON, no other text:\n{"movies":[{"title":"","genre":"","rt":null}],"comingSoon":[{"title":"","opens":"YYYY-MM-DD","genre":"","rt":null}]}`);
+      `Today is ${stamp(new Date())}.\n\nFilms (from AMC's lists and the user's to-watch list):\n${titles.map((t) => `- ${t}`).join('\n') || '(none yet)'}\n\nFor each film: its main genres (one or two, e.g. "Sci-fi, action"), its original language (e.g. "English", "Hindi"), and its Rotten Tomatoes Tomatometer score as a whole number (null if it has no score yet or you can't find it: never estimate).\n\nAlso list up to 15 films opening in US theaters over the next 8 weeks (wide releases first): exact title, opening date, genres, original language, and Tomatometer if it already has one.\n\nUse few searches (you have ${INFO_SEARCHES}): a current box-office or Rotten Tomatoes roundup, and an upcoming release calendar.\n\nReply with only this JSON, no other text:\n{"movies":[{"title":"","genre":"","lang":"","rt":null}],"comingSoon":[{"title":"","opens":"YYYY-MM-DD","genre":"","lang":"","rt":null}]}`);
     const j = JSON.parse((/\{[\s\S]*\}/.exec(text.replace(/```json|```/g, '')) || ['{}'])[0]);
     const movies = { ...(info.movies || {}) };
-    (j.movies || []).forEach((m) => { if (m && m.title) movies[m.title] = { genre: String(m.genre || '').slice(0, 40), rt: Number.isFinite(m.rt) ? m.rt : null, at: Date.now() }; });
-    (j.comingSoon || []).forEach((m) => { if (m && m.title && !movies[m.title]) movies[m.title] = { genre: String(m.genre || '').slice(0, 40), rt: Number.isFinite(m.rt) ? m.rt : null, at: Date.now() }; });
+    (j.movies || []).forEach((m) => { if (m && m.title) movies[m.title] = { genre: String(m.genre || '').slice(0, 40), lang: String(m.lang || '').slice(0, 30), rt: Number.isFinite(m.rt) ? m.rt : null, at: Date.now() }; });
+    (j.comingSoon || []).forEach((m) => { if (m && m.title && !movies[m.title]) movies[m.title] = { genre: String(m.genre || '').slice(0, 40), lang: String(m.lang || '').slice(0, 30), rt: Number.isFinite(m.rt) ? m.rt : null, at: Date.now() }; });
     const soon = (j.comingSoon || []).filter((m) => m && m.title && /^\d{4}-\d\d-\d\d$/.test(m.opens || ''))
       .map((m) => ({ title: m.title, release: m.opens })).sort((a, b) => a.release.localeCompare(b.release));
     const fresh = { at: Date.now(), lastTry: Date.now(), movies, soon };
@@ -732,9 +733,10 @@ function catalogView() {
   const c = loadCatalog();
   const list = loadWatch();
   const on = (t) => watchFind(list, t) >= 0;
+  // Coming soon shows just the opening date: there's no score before a film opens.
   const row = (x, playing) => ({ t: x.title, on: on(x.title), playing,
-    sub: [playing ? String(x.runtime || '').toLowerCase() : releaseLabel(x.release) || (x.releaseText ? `opens ${x.releaseText}` : ''),
-      infoLine(x.title), x.from === 'web' ? 'not on AMC yet' : '', on(x.title) ? 'on your list' : ''].filter(Boolean).join(' · ') });
+    sub: (playing ? [String(x.runtime || '').toLowerCase(), infoLine(x.title)]
+      : [releaseLabel(x.release) || (x.releaseText ? `opens ${x.releaseText}` : '')]).concat(on(x.title) ? ['on your list'] : []).filter(Boolean).join(' · ') });
   const nowRows = c ? (c.now || []).map((x) => row(x, true)) : [];
   const soonRows = soonList().map((x) => row(x, false));
   const ago = c && c.at ? (Date.now() - c.at < 3600000 ? 'just now' : `${Math.round((Date.now() - c.at) / 3600000)}h ago`) : '';

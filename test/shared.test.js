@@ -118,3 +118,26 @@ test('films sent later in the day are looked up, at most every 6 hours', async (
   await worker.fetch(req('/shared/info', { method: 'POST', owner: OWNER }), e);
   assert.strictEqual(calls, 1);
 });
+
+test('second pass fills blank scores; a blank never erases a score', async () => {
+  const prompts = [];
+  const { worker, parseInfo } = load(async (url, init) => {
+    const b = JSON.parse(init.body); prompts.push(b.messages[0].content);
+    const first = prompts.length === 1;
+    return claudeReply(first
+      ? '{"movies":[{"title":"Dune: Part Three","genre":"Sci-fi","lang":"English","rt":null},{"title":"Elf","genre":"Comedy","lang":"English","rt":null},{"title":"Pushpa 3","genre":"Action","lang":"Telugu","rt":null}],"comingSoon":[]}'
+      : '{"movies":[{"title":"dune: part three","rt":83},{"title":"Pushpa 3","rt":null}]}')();
+  });
+  const e = env();
+  e.kv.set('shared:catalog', JSON.stringify({ at: Date.now(), now: [{ title: 'Dune: Part Three' }, { title: 'Elf' }, { title: 'Pushpa 3' }], soon: [] }));
+  e.kv.set('shared:info', JSON.stringify({ at: Date.now() - 2 * 3600000, lastTry: Date.now() - 7 * 3600000, movies: { Elf: { genre: 'Comedy', rt: 85, at: Date.now() } }, soon: [] }));
+  const r = await (await worker.fetch(req('/shared/info', { method: 'POST', owner: OWNER }), e)).json();
+  assert.strictEqual(prompts.length, 2, 'old-format copy is looked up again, then a second pass');
+  assert.match(prompts[1], /Dune: Part Three/);
+  assert.doesNotMatch(prompts[1], /- Elf/, 'Elf already had a score');
+  assert.strictEqual(r.info.movies['Dune: Part Three'].rt, 83);
+  assert.strictEqual(r.info.movies.Elf.rt, 85, 'kept');
+  assert.strictEqual(r.info.movies['Pushpa 3'].lang, 'Telugu');
+  assert.strictEqual(r.info.v, 2);
+  assert.ok(parseInfo);
+});
