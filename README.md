@@ -33,15 +33,28 @@ that tells a seat search from a list change and names each film precisely.
 Saved movies show on the start screen; tap one to find seats. The list is kept
 in Files › iCloud Drive › Scriptable › “Seat Scout watchlist.json”.
 
-**In theaters & coming soon:** a folded section on the start screen, read from
-AMC's own Now Playing and Coming Soon pages on your phone (at most every 12
-hours). Tap a playing movie for seats, or **+** to save it.
-Once a day a Claude call with web search adds each film's genres and Rotten
-Tomatoes score, and films opening over the next 8 weeks (a backup when AMC's
-Coming Soon page can't be read). About 10-25¢ on days the app is opened.
+**In theaters & coming soon:** a folded section on the start screen with AMC's
+Now Playing and Coming Soon lists, each film's genres and Rotten Tomatoes score,
+and films opening over the next 8 weeks (a backup when AMC's Coming Soon page
+can't be read). Tap a film playing now to find seats, or tap + to save it.
 
-If you run the invite-code server, re-deploy `proxy-worker.js` after updating:
-1.53 and 1.56 added request kinds it has to allow.
+Since 1.57 these lists are shared: every phone reads one copy from the Seat
+Scout server, refreshed once a day, instead of each phone loading AMC and
+paying for its own lookup.
+- AMC blocks servers, so AMC's lists are read on the owner's phone and sent
+  to the server. Only a phone holding the owner code can send them; type
+  `owner code <code>` into Seat Scout once to set that up (`owner code off`
+  undoes it). If the shared copy is over a day old, other phones read AMC
+  themselves, as before.
+- The genres & Rotten Tomatoes lookup runs on the server once a day (a Cron
+  Trigger), one Claude web search for everyone: about 10-25¢ a day on the
+  server's key, totalled in the KV key `usage:shared:<YYYY-MM>`. A phone only
+  does its own lookup if the server's copy is more than 3 days old.
+
+If you run the server, re-deploy `proxy-worker.js` after updating (1.53, 1.56
+and 1.57 added things it has to handle). For 1.57 also add, in the Worker's
+settings: a secret `OWNER_CODE` (at least 12 characters; on a Mac,
+`openssl rand -hex 12`) and a daily Cron Trigger (e.g. `17 10 * * *`).
 
 The loader downloads the latest `seat-scout.js` from this repository each time
 it opens, so you get updates without re-pasting. It keeps the last copy for

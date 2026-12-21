@@ -3,12 +3,38 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.56';
+const VERSION = '1.57';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
 const PROXY_URL = 'https://seat-scout.elizaeve-leas.workers.dev';
 const isInviteCode = (k) => !/^sk-ant-/.test(String(k || ''));
+// Shared movie lists (1.57+): every phone reads AMC's lists and the daily genres
+// & Rotten Tomatoes lookup from the server above. Only the owner's phone sends
+// AMC's lists there; it is set up once by typing  owner code <code>.
+const OWNER_NAME = 'seat_scout_owner_code';
+const ownerCode = () => { try { return Keychain.contains(OWNER_NAME) ? Keychain.get(OWNER_NAME) : ''; } catch (e) { return ''; } };
+let sharedMem = null, sharedAt = 0;
+async function fetchShared() {
+  if (sharedMem && Date.now() - sharedAt < 60000) return sharedMem;
+  try {
+    const req = new Request(`${PROXY_URL}/shared`);
+    req.timeoutInterval = 15;
+    const j = await withTimeout(req.loadJSON(), 15000, 'shared lists');
+    if (j && j.type !== 'error') { sharedMem = j; sharedAt = Date.now(); }
+  } catch (e) { report.sharedError = String(e.message || e).slice(0, 120); }
+  return sharedMem;
+}
+async function postShared(path, body) {
+  const req = new Request(`${PROXY_URL}${path}`);
+  req.method = 'POST';
+  req.timeoutInterval = 300;
+  req.headers = { 'x-seat-scout-owner': ownerCode(), 'content-type': 'application/json' };
+  req.body = JSON.stringify(body || {});
+  const j = await withTimeout(req.loadJSON(), 280000, 'shared lists');
+  if (j && j.type === 'error') throw new Error((j.error && j.error.message) || 'refused');
+  return j;
+}
 // Fast mode: Claude answers about 2.5x faster for twice the price per token
 // (roughly 40c a search instead of 20c). Set to false to go back to normal speed.
 const FAST = true;
@@ -516,6 +542,18 @@ async function refreshCatalog(force = false) {
   if (!force && c && ((age < CATALOG_FRESH_H * 3600000 && ((c.now || []).length || (c.soon || []).length)) || tried < CATALOG_RETRY_H * 3600000)) return c;
   if (catalogBusy) return catalogBusy;
   catalogBusy = (async () => {
+    // Today's shared copy, when there is one: no AMC pages to load.
+    const sh = await fetchShared();
+    const sc = sh && sh.catalog;
+    if (sc && (sc.now || []).length && Date.now() - sc.at < CATALOG_FRESH_H * 3600000) {
+      const now = sc.now;
+      const soon = (sc.soon || []).map((x) => ({ ...x, release: x.release || parseRelease(x.releaseText) }))
+        .filter((x) => !now.some((y) => sameMovie(y.title, x.title)))
+        .sort((a, b) => (a.release || '9999').localeCompare(b.release || '9999'));
+      const fromShared = { at: sc.at, lastTry: Date.now(), now, soon, tries: [], nowFrom: 'shared', soonFrom: soon.length ? 'shared' : '' };
+      saveCatalog(fromShared);
+      return fromShared;
+    }
     const tries = [];
     let got = { now: [], soon: [] }, err = '';
     try { got = await withPage((wv) => readCatalogPages(wv, tries)); } catch (e) { err = String(e.message || e); }
@@ -532,6 +570,10 @@ async function refreshCatalog(force = false) {
     const fresh = { at: Date.now(), lastTry: Date.now(), now: nowList, soon: soonList, tries,
       nowFrom: got.now.length ? 'amc' : 'listings', soonFrom: soonList.length ? 'amc' : '' };
     saveCatalog(fresh);
+    // The owner's phone shares what it read, so other phones skip AMC today.
+    if (ownerCode() && got.now.length) {
+      try { report.sharedUpload = await postShared('/shared/catalog', { now: fresh.now, soon: fresh.soon }); } catch (e) { report.sharedUpload = `failed: ${String(e.message || e).slice(0, 120)}`; }
+    }
     return fresh;
   })();
   try { return await catalogBusy; } finally { catalogBusy = null; }
@@ -539,11 +581,13 @@ async function refreshCatalog(force = false) {
 
 // ---------- genres & Rotten Tomatoes scores ----------
 // Once a day, one Claude call with web search looks up the genre and Rotten
-// Tomatoes score of every film on AMC's lists (and your to-watch list), plus
-// films opening in US theaters over the next 8 weeks: a backup Coming Soon
-// list when AMC's page can't be read. About 10-25 cents a day, only on days
-// the app is opened. Kept on this phone.
+// Tomatoes score of every film on AMC's lists, plus films opening in US
+// theaters over the next 8 weeks: a backup Coming Soon list when AMC's page
+// can't be read. Since 1.57 the server does this once for every phone; a phone
+// only does it itself if the server's copy is days old.
 const INFO_FRESH_H = 24, INFO_RETRY_H = 6, INFO_SEARCHES = 5;
+const SHARED_INFO_OK_H = 26;     // the server's copy counts as today's
+const SHARED_INFO_STALE_H = 72;  // older than this, this phone looks them up itself
 const infoPath = () => { const fm = FileManager.local(); return fm.joinPath(fm.documentsDirectory(), 'seat-scout-movie-info.json'); };
 let infoMem = null, infoBusy = null;
 function loadInfo() {
@@ -596,6 +640,20 @@ async function refreshInfo(force = false) {
   if (infoBusy) return infoBusy;
   infoBusy = (async () => {
     saveInfo({ ...info, lastTry: Date.now() });
+    // The server looks these up once a day for everyone; use its copy when it has one.
+    const useShared = (si) => {
+      const fresh = { at: si.at, lastTry: Date.now(), movies: { ...(info.movies || {}), ...(si.movies || {}) }, soon: si.soon || [], from: 'shared' };
+      saveInfo(fresh);
+      return fresh;
+    };
+    const sh = await fetchShared();
+    const si = sh && sh.info;
+    if (si && si.at && Date.now() - si.at < SHARED_INFO_OK_H * 3600000) return useShared(si);
+    if (ownerCode()) {
+      try { const r = await postShared('/shared/info'); if (r && r.info && r.info.at) { sharedMem = null; return useShared(r.info); } } catch (e) { report.sharedInfo = `failed: ${String(e.message || e).slice(0, 120)}`; }
+    }
+    // The server has nothing recent: look them up on this phone, as before 1.57.
+    if (si && si.at && Date.now() - si.at < SHARED_INFO_STALE_H * 3600000) return useShared(si);
     const text = await askClaudeSearch(runCtx.key,
       'You look up movie facts for Seat Scout, an app that finds AMC seats in New York. Be accurate: leave a field empty rather than guess.',
       `Today is ${stamp(new Date())}.\n\nFilms (from AMC's lists and the user's to-watch list):\n${titles.map((t) => `- ${t}`).join('\n') || '(none yet)'}\n\nFor each film: its main genres (one or two, e.g. "Sci-fi, action"), and its Rotten Tomatoes Tomatometer score as a whole number (null if it has no score yet or you can't find it: never estimate).\n\nAlso list up to 15 films opening in US theaters over the next 8 weeks (wide releases first): exact title, opening date, genres, and Tomatometer if it already has one.\n\nUse few searches (you have ${INFO_SEARCHES}): a current box-office or Rotten Tomatoes roundup, and an upcoming release calendar.\n\nReply with only this JSON, no other text:\n{"movies":[{"title":"","genre":"","rt":null}],"comingSoon":[{"title":"","opens":"YYYY-MM-DD","genre":"","rt":null}]}`);
@@ -636,7 +694,7 @@ function catalogView() {
   const nowRows = c ? (c.now || []).map((x) => row(x, true)) : [];
   const soonRows = soonList().map((x) => row(x, false));
   const ago = c && c.at ? (Date.now() - c.at < 3600000 ? 'just now' : `${Math.round((Date.now() - c.at) / 3600000)}h ago`) : '';
-  const notes = [ago ? `From AMC, ${ago}` : '', c && c.nowFrom === 'listings' ? 'now playing from theater listings' : '',
+  const notes = [ago ? `From AMC${c.nowFrom === 'shared' ? ' (shared copy)' : ''}, ${ago}` : '', c && c.nowFrom === 'listings' ? 'now playing from theater listings' : '',
     c && !(c.soon || []).length && soonRows.length ? 'coming soon from the web (AMC’s page couldn’t be read)' : ''].filter(Boolean);
   return { open: catalogOpen, now: nowRows, soon: soonRows, count: nowRows.length + soonRows.length,
     status: catalogStatus || (catalogOpen ? notes.join(' · ') : '') };
@@ -645,7 +703,7 @@ async function toggleCatalog() {
   catalogOpen = !catalogOpen;
   const c = loadCatalog();
   const have = c && ((c.now || []).length || (c.soon || []).length);
-  if (catalogOpen && !have) catalogStatus = catalogBusy ? 'Reading AMC’s lists… (about 20 seconds, once a day)' : 'Reading AMC’s lists… (about 20 seconds, once a day)';
+  if (catalogOpen && !have) catalogStatus = 'Loading the movie lists…';
   state.catalog = catalogView();
   await draw();
   // Cached lists show at once; only a first-ever open waits for AMC.
@@ -919,8 +977,8 @@ function debugReport() {
   const turns = convo.map((t) => ({ user: t.user, plan: t.plan, answer: t.answer }));
   const cat = loadCatalog();
   const info = loadInfo();
-  return JSON.stringify({ ...report, catalog: cat ? { at: cat.at, lastTry: cat.lastTry, now: (cat.now || []).length, soon: (cat.soon || []).length, nowFrom: cat.nowFrom, tries: cat.tries } : null,
-    movieInfo: { at: info.at, lastTry: info.lastTry, titles: Object.keys(info.movies || {}).length, webSoon: (info.soon || []).length }, perf: perfSummary(), turns }, null, 2);
+  return JSON.stringify({ ...report, owner: !!ownerCode(), catalog: cat ? { at: cat.at, lastTry: cat.lastTry, now: (cat.now || []).length, soon: (cat.soon || []).length, nowFrom: cat.nowFrom, tries: cat.tries } : null,
+    movieInfo: { at: info.at, lastTry: info.lastTry, from: info.from || 'phone', titles: Object.keys(info.movies || {}).length, webSoon: (info.soon || []).length }, perf: perfSummary(), turns }, null, 2);
 }
 function saveSession() {
   if (!convo.length) return;
@@ -1222,6 +1280,23 @@ For add and remove, movies = each distinct, specific film, one per entry. "Hunge
 }
 async function handleMessage(text, forceAdd = false) {
   if (!runCtx) return;
+  // Set-up for the owner's phone:  owner code <code>  (or  owner code off).
+  const oc = /^owner code\s+(\S+)$/i.exec(String(text).trim());
+  if (oc) {
+    if (/^off$/i.test(oc[1])) { try { Keychain.remove(OWNER_NAME); } catch (e) { /* none */ } state.note = 'This phone no longer sends the shared movie lists.'; return draw(); }
+    Keychain.set(OWNER_NAME, oc[1]);
+    state.note = 'Checking the owner code…';
+    await draw();
+    try {
+      await postShared('/shared/check');
+      state.note = 'Owner code works. This phone now sends AMC’s lists to the server for everyone.';
+      updateCatalog(true);
+    } catch (e) {
+      Keychain.remove(OWNER_NAME);
+      state.note = `The server didn’t accept that owner code (${String(e.message || e).slice(0, 80)}).`;
+    }
+    return draw();
+  }
   if (!forceAdd && convo.length && !LISTY.test(text)) return startTurn(text);
   const onWelcome = !convo.length;
   state.sub = 'Reading that…';
