@@ -2679,13 +2679,9 @@ async function search(trigger = 'unknown') {
         _q: a && a.best && a.best.length ? (a.best[0].grade === 'Poor' ? 0.15 : 0.5 + a.best[0].score / 2) : 0, _cost: c.cost,
       });
     }
-    let readEvery = false;
     async function readSeatMaps(all) {
-      // Up to MAX_SEATMAPS showtimes (about 20 seconds of reading) are all read:
-      // the picks are then the best of everything, not the best of a sample.
-      readEvery = all.length <= MAX_SEATMAPS;
       // Depth "all" (the user asked for everything, or for the ones not read): nothing is guessed away.
-      const budgets = depth === 'all' || readEvery ? [Math.max(MAX_SEATMAPS_ALL, all.length)] : depth === 'wide' ? [15, MAX_SEATMAPS_ALL - 15] : [12, MAX_SEATMAPS - 12];
+      const budgets = depth === 'all' ? [MAX_SEATMAPS_ALL] : depth === 'wide' ? [15, MAX_SEATMAPS_ALL - 15] : [12, MAX_SEATMAPS - 12];
       let left = [...all], pass = 0;
       const guessedFull = [];
       for (const budget of budgets) {
