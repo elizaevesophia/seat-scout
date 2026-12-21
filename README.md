@@ -36,6 +36,12 @@ in Files › iCloud Drive › Scriptable › “Seat Scout watchlist.json”.
 **In theaters & coming soon:** a folded section on the start screen, read from
 AMC's own Now Playing and Coming Soon pages on your phone (at most every 12
 hours). Tap a playing movie for seats, or **+** to save it.
+Once a day a Claude call with web search adds each film's genres and Rotten
+Tomatoes score, and films opening over the next 8 weeks (a backup when AMC's
+Coming Soon page can't be read). About 10-25¢ on days the app is opened.
+
+If you run the invite-code server, re-deploy `proxy-worker.js` after updating:
+1.53 and 1.56 added request kinds it has to allow.
 
 The loader downloads the latest `seat-scout.js` from this repository each time
 it opens, so you get updates without re-pasting. It keeps the last copy for

@@ -30,7 +30,15 @@ const SCHEMAS = [
   'aliases,askUser,calendar,days,depth,dolby,format,frontRows,frontRowsOut,groupSize,movie,priority,readBack,runtimeMinutes,summary,weekdayTimes,weekendTimes',
   'title,why',
   'alternatives,checked,headline,note,options',
+  'intent,movies,reply', // reading a message: search, or a to-watch list change (1.53+)
 ];
+// How each kind of Seat Scout request begins.
+const SYSTEM_PREFIXES = ['You plan movie outings', 'You read messages typed into Seat Scout'];
+// The once-a-day genres & Rotten Tomatoes lookup (1.56+): plain text answer,
+// web search only, at most this many searches, sent again after a pause.
+const INFO_PREFIX = 'You look up movie facts for Seat Scout';
+const MAX_SEARCHES = 6;
+const SEARCH_USD = 0.01; // $10 per 1,000 searches
 
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json' } });
 const err = (status, type, message) => json({ type: 'error', error: { type, message } }, status);
@@ -45,23 +53,41 @@ async function bump(env, key, by = 1) {
 
 // Only Seat Scout's own requests, rebuilt field by field so nothing else gets through.
 function sanitize(body, allowFast) {
-  if (!body || body.model !== MODEL) return null;
-  if (typeof body.system !== 'string' || !body.system.startsWith('You plan movie outings')) return null;
+  if (!body || body.model !== MODEL || typeof body.system !== 'string') return null;
   const msgs = body.messages;
-  if (!Array.isArray(msgs) || msgs.length !== 1 || msgs[0].role !== 'user' || typeof msgs[0].content !== 'string') return null;
-  const oc = body.output_config;
-  const schema = oc && oc.format && oc.format.type === 'json_schema' && oc.format.schema;
-  if (!schema || schema.type !== 'object' || !schema.properties) return null;
-  if (!SCHEMAS.includes(Object.keys(schema.properties).sort().join(','))) return null;
+  if (!Array.isArray(msgs) || !msgs.length || msgs[0].role !== 'user' || typeof msgs[0].content !== 'string') return null;
+  const oc = body.output_config || {};
   const out = {
     model: MODEL,
     max_tokens: Math.min(Number(body.max_tokens) || MAX_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS),
     system: body.system,
-    messages: [{ role: 'user', content: msgs[0].content }],
-    output_config: { format: { type: 'json_schema', schema } },
+    output_config: {},
   };
   if (EFFORTS.includes(oc.effort)) out.output_config.effort = oc.effort;
   if (body.fallbacks === 'default') out.fallbacks = 'default';
+  if (body.system.startsWith(INFO_PREFIX)) {
+    // Movie facts: exactly one web search tool, no answer format. A paused
+    // search comes back as user, assistant(, user, assistant...) with the
+    // assistant turns being Claude's own earlier output, ending on assistant.
+    const t = Array.isArray(body.tools) && body.tools.length === 1 && body.tools[0];
+    if (!t || t.type !== 'web_search_20260318' || t.name !== 'web_search') return null;
+    if (msgs.length > 7) return null;
+    for (let i = 1; i < msgs.length; i++) {
+      if (msgs[i].role !== (i % 2 ? 'assistant' : 'user') || !Array.isArray(msgs[i].content)) return null;
+    }
+    if (msgs.length > 1 && msgs[msgs.length - 1].role !== 'assistant') return null;
+    out.tools = [{ type: 'web_search_20260318', name: 'web_search', max_uses: Math.min(Number(t.max_uses) || MAX_SEARCHES, MAX_SEARCHES) }];
+    out.messages = msgs.map((m) => ({ role: m.role, content: m.content }));
+    if (typeof body.container === 'string' && body.container.length < 200) out.container = body.container;
+    if (!Object.keys(out.output_config).length) delete out.output_config;
+    return out;
+  }
+  if (!SYSTEM_PREFIXES.some((p) => body.system.startsWith(p)) || msgs.length !== 1 || body.tools) return null;
+  const schema = oc.format && oc.format.type === 'json_schema' && oc.format.schema;
+  if (!schema || schema.type !== 'object' || !schema.properties) return null;
+  if (!SCHEMAS.includes(Object.keys(schema.properties).sort().join(','))) return null;
+  out.messages = [{ role: 'user', content: msgs[0].content }];
+  out.output_config.format = { type: 'json_schema', schema };
   if (allowFast && body.speed === 'fast') out.speed = 'fast';
   return out;
 }
@@ -105,7 +131,7 @@ export default {
     const usageKey = `usage:${code}:${month}`;
     const cap = friend.capUsd ?? DEFAULT_CAP_USD;
     const [hin, hout] = PRICES[body.speed === 'fast' ? 'fast' : 'standard'];
-    const hold = round((raw.length / 3) * hin / 1e6 + body.max_tokens * hout / 1e6);
+    const hold = round((raw.length / 3) * hin / 1e6 + body.max_tokens * hout / 1e6 + (body.tools ? MAX_SEARCHES * SEARCH_USD : 0));
     const before = (await env.SEATSCOUT.get(usageKey, 'json')) || { calls: 0, usd: 0 };
     if (before.usd + hold > cap) return err(429, 'rate_limit_error', `This month’s Seat Scout limit ($${cap}) is used up. It resets on the 1st.`);
     await env.SEATSCOUT.put(usageKey, JSON.stringify({ ...before, usd: round(before.usd + hold) }));
@@ -129,7 +155,8 @@ export default {
       let cost = 0;
       if (out && out.usage) {
         const [pin, pout] = PRICES[out.usage.speed === 'fast' ? 'fast' : 'standard'];
-        cost = (out.usage.input_tokens * pin + out.usage.output_tokens * pout) / 1e6;
+        cost = (out.usage.input_tokens * pin + out.usage.output_tokens * pout) / 1e6
+          + ((out.usage.server_tool_use && out.usage.server_tool_use.web_search_requests) || 0) * SEARCH_USD;
       }
       const now = (await env.SEATSCOUT.get(usageKey, 'json')) || { calls: 0, usd: hold };
       await env.SEATSCOUT.put(usageKey, JSON.stringify({ calls: now.calls + (cost ? 1 : 0), usd: round(Math.max(0, now.usd - hold + cost)) }));

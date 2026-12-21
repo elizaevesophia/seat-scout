@@ -28,5 +28,6 @@ test('reads titles, release dates and runtimes from a movie list page', { skip: 
     assert.strictEqual(by['the-hunger-games-sunrise-on-the-reaping-80002'].releaseText, 'Nov 20, 2026');
     assert.strictEqual(by['pride-and-prejudice-80003'].releaseText, 'Jan 9');
     assert.strictEqual(by['marty-supreme-80004'].releaseText, 'February 6');
+    assert.match(r.soonHref, /\/movies\/coming-soon$/, 'finds AMC’s own Coming Soon link');
   } finally { await browser.close(); }
 });
