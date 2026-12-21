@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.55';
+const VERSION = '1.56';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -361,14 +361,15 @@ function saveWatch(list) {
   }
 }
 // What the start screen shows.
-function watchView() { return loadWatch().map((w) => ({ title: w.title, sub: watchLine(w, Date.now(), catalogInfo(w.title)) })); }
+function watchView() { return loadWatch().map((w) => ({ title: w.title, sub: [watchLine(w, Date.now(), catalogInfo(w.title)), infoLine(w.title)].filter(Boolean).join(' · ') })); }
 
 // ---------- in theaters & coming soon ----------
 // AMC's own Now Playing and Coming Soon pages, read in a hidden page on this
 // phone like any other AMC page, at most every CATALOG_FRESH_H hours. Shown
 // folded on the start screen, and given to Claude so "Hunger Games" resolves
 // to the film actually in (or coming to) theaters.
-const CATALOG_FRESH_H = 12;
+const CATALOG_FRESH_H = 24;   // AMC's lists: read at most once a day
+const CATALOG_RETRY_H = 3;    // after a failed read, wait this long before trying again
 const CATALOG_URLS = {
   now: [`${BASE}/movies?availability=NOW_PLAYING`, `${BASE}/movies`],
   soon: [`${BASE}/movies?availability=COMING_SOON`, `${BASE}/movies/coming-soon`],
@@ -385,15 +386,15 @@ function saveCatalog(c) { catalogMem = c; try { FileManager.local().writeString(
 // its opening day, not searched for before it exists.
 function catalogForPlan() {
   const c = loadCatalog();
-  if (!c || (!(c.now || []).length && !(c.soon || []).length)) return '';
-  return `\n\nAMC lists (read on this phone ${Math.round((Date.now() - c.at) / 3600000)}h ago). Now playing: ${(c.now || []).map((x) => x.title).join('; ') || '(unknown)'}. Coming soon: ${(c.soon || []).map((x) => `${x.title}${x.release ? ` (opens ${x.release})` : ''}`).join('; ') || '(none)'}. If the movie is coming soon, plan days from its opening.`;
+  const soon = soonList();
+  if (!c || (!(c.now || []).length && !soon.length)) return '';
+  return `\n\nAMC lists (read on this phone ${Math.round((Date.now() - c.at) / 3600000)}h ago). Now playing: ${(c.now || []).map((x) => x.title).join('; ') || '(unknown)'}. Coming soon: ${soon.map((x) => `${x.title}${x.release ? ` (opens ${x.release})` : ''}`).join('; ') || '(none)'}. If the movie is coming soon, plan days from its opening.`;
 }
-function catalogTitles() { const c = loadCatalog(); return c ? [...(c.now || []), ...(c.soon || [])].map((x) => x.title) : []; }
+function catalogTitles() { const c = loadCatalog() || {}; return [...(c.now || []), ...soonList()].map((x) => x.title); }
 function catalogInfo(title) {
-  const c = loadCatalog();
-  if (!c) return null;
+  const c = loadCatalog() || { now: [], soon: [] };
   if ((c.now || []).some((x) => sameMovie(x.title, title))) return { now: true };
-  const s = (c.soon || []).find((x) => sameMovie(x.title, title));
+  const s = soonList().find((x) => sameMovie(x.title, title));
   return s ? { soon: true, release: s.release } : null;
 }
 // The ---- catalog begin/end ---- block runs inside AMC's page (tested on a fixture).
@@ -442,35 +443,65 @@ const CATALOG_READER = function () {
     var rt = /\b\d\s*hrs?(?:\s*\d{1,2}\s*min)?|\b\d{2,3}\s*min\b/i.exec(e.text);
     return { title: title, slug: slug, url: e.url, releaseText: rel ? rel[1] : '', runtime: rt ? rt[0] : '' };
   });
-  return JSON.stringify({ title: document.title, movies: movies });
+  // AMC's own link to its Coming Soon list, so the app follows it instead of guessing.
+  var soonHref = '';
+  var as = document.querySelectorAll('a[href]');
+  for (var z = 0; z < as.length && !soonHref; z++) {
+    var tx = ((as[z].innerText || '') + ' ' + (as[z].getAttribute('aria-label') || '')).trim();
+    if (/^coming\s*soon\b/i.test(tx) && as[z].href && as[z].href !== location.href) soonHref = as[z].href;
+  }
+  return JSON.stringify({ title: document.title, url: location.href, soonHref: soonHref, movies: movies });
 };
 // ---- catalog end ----
-async function readCatalogPage(wv, kind) {
-  let last = null;
-  for (const url of CATALOG_URLS[kind]) {
-    const rec = amcRecord('catalog', `${kind} ${url.replace(BASE, '')}`);
-    try {
-      await openPage(wv, url, rec);
-      await waitUntil(wv, `document.querySelectorAll('a[href*="/movies/"]').length > 3 || /attention required|just a moment|access denied|forbidden/i.test(document.title)`, 12000);
-      // AMC loads more movies as you scroll, or behind a "Load more" button.
-      let count = -1;
-      for (let k = 0; k < 8; k++) {
-        const n = await withTimeout(wv.evaluateJavaScript(`(function(){var b=[].slice.call(document.querySelectorAll('button,a')).filter(function(x){return /^(load|show|view|see) more/i.test((x.innerText||'').trim());});b.forEach(function(x){try{x.click();}catch(e){}});window.scrollTo(0,document.body.scrollHeight);return document.querySelectorAll('a[href*="/movies/"]').length+(b.length?0.5:0);})()`, false), 5000, 'Scrolling AMC');
-        if (n === count) break;
-        count = n;
-        await sleep(900);
-      }
-      const r = await pageEval(wv, `(${CATALOG_READER.toString()})()`);
-      if (r.blocked) { amcDone(rec, 'bot check'); throw new Error('AMC showed a bot check'); }
-      amcDone(rec, (r.movies || []).length ? 'ok' : 'empty', { movies: (r.movies || []).length });
-      if ((r.movies || []).length >= 3) return r.movies;
-      last = r.movies || [];
-    } catch (e) {
-      amcDone(rec, `error: ${String(e.message || e).slice(0, 100)}`);
-      if (/bot check/.test(String(e))) throw e;
+// Reads one AMC movie-list page; returns { movies, soonHref } and logs the try.
+async function readCatalogUrl(wv, kind, url, tries) {
+  const rec = amcRecord('catalog', `${kind} ${url.replace(BASE, '')}`);
+  const t = { kind, url: url.replace(BASE, '') };
+  tries.push(t);
+  try {
+    await openPage(wv, url, rec);
+    await waitUntil(wv, `document.querySelectorAll('a[href*="/movies/"]').length > 3 || /attention required|just a moment|access denied|forbidden/i.test(document.title)`, 12000);
+    // AMC loads more movies as you scroll, or behind a "Load more" button.
+    let count = -1;
+    for (let k = 0; k < 8; k++) {
+      const n = await withTimeout(wv.evaluateJavaScript(`(function(){var b=[].slice.call(document.querySelectorAll('button,a')).filter(function(x){return /^(load|show|view|see) more/i.test((x.innerText||'').trim());});b.forEach(function(x){try{x.click();}catch(e){}});window.scrollTo(0,document.body.scrollHeight);return document.querySelectorAll('a[href*="/movies/"]').length+(b.length?0.5:0);})()`, false), 5000, 'Scrolling AMC');
+      if (n === count) break;
+      count = n;
+      await sleep(900);
     }
+    const r = await pageEval(wv, `(${CATALOG_READER.toString()})()`);
+    if (r.blocked) { t.outcome = 'bot check'; amcDone(rec, 'bot check'); throw new Error('AMC showed a bot check'); }
+    const movies = r.movies || [];
+    Object.assign(t, { landedOn: String(r.url || '').replace(BASE, ''), title: String(r.title || '').slice(0, 60), movies: movies.length, sample: movies.slice(0, 4).map((m) => m.title), soonHref: r.soonHref ? r.soonHref.replace(BASE, '') : '' });
+    amcDone(rec, movies.length ? 'ok' : 'empty', { movies: movies.length });
+    return { movies, soonHref: r.soonHref || '' };
+  } catch (e) {
+    t.outcome = t.outcome || `error: ${String(e.message || e).slice(0, 80)}`;
+    amcDone(rec, t.outcome);
+    if (/bot check/.test(String(e))) throw e;
+    return { movies: [], soonHref: '' };
   }
-  return last || [];
+}
+// How much of list b is already in list a (by AMC's movie id).
+const overlap = (a, b) => { const k = new Set(a.map((x) => x.slug)); return b.length ? b.filter((x) => k.has(x.slug)).length / b.length : 0; };
+async function readCatalogPages(wv, tries) {
+  let now = [], soonHref = '';
+  for (const url of CATALOG_URLS.now) {
+    const r = await readCatalogUrl(wv, 'now', url, tries);
+    if (!soonHref) soonHref = r.soonHref;
+    if (r.movies.length >= 3) { now = r.movies; break; }
+  }
+  // Coming soon: AMC's own link first (found on the Now Playing page), then the
+  // usual addresses. A page that is really Now Playing again is rejected.
+  let soon = [];
+  const urls = [...new Set([soonHref, ...CATALOG_URLS.soon].filter(Boolean))];
+  for (const url of urls) {
+    const r = await readCatalogUrl(wv, 'soon', url, tries);
+    const ov = now.length ? overlap(now, r.movies) : 0;
+    tries[tries.length - 1].overlapWithNow = Math.round(ov * 100) / 100;
+    if (r.movies.length >= 2 && ov < 0.6) { soon = r.movies; break; }
+  }
+  return { now, soon };
 }
 // Titles from theater listings already read this session: a fallback for "now".
 function titlesFromListings() {
@@ -480,49 +511,154 @@ function titlesFromListings() {
 }
 async function refreshCatalog(force = false) {
   const c = loadCatalog();
-  if (!force && c && Date.now() - c.at < CATALOG_FRESH_H * 3600000 && ((c.now || []).length || (c.soon || []).length)) return c;
+  const age = c ? Date.now() - c.at : Infinity;
+  const tried = c && c.lastTry ? Date.now() - c.lastTry : Infinity;
+  if (!force && c && ((age < CATALOG_FRESH_H * 3600000 && ((c.now || []).length || (c.soon || []).length)) || tried < CATALOG_RETRY_H * 3600000)) return c;
   if (catalogBusy) return catalogBusy;
   catalogBusy = (async () => {
-    const [now, soon] = await Promise.all(['now', 'soon'].map((k) => withPage((wv) => readCatalogPage(wv, k)).catch((e) => ({ error: String(e.message || e) }))));
-    const nowList = Array.isArray(now) && now.length ? now : titlesFromListings();
-    const nowKeys = new Set(nowList.map((x) => x.slug || watchNorm(x.title)));
-    const soonList = (Array.isArray(soon) ? soon : [])
-      .filter((x) => !nowKeys.has(x.slug) && !nowList.some((y) => watchNorm(y.title) === watchNorm(x.title)))
-      .map((x) => ({ ...x, release: parseRelease(x.releaseText) }))
+    const tries = [];
+    let got = { now: [], soon: [] }, err = '';
+    try { got = await withPage((wv) => readCatalogPages(wv, tries)); } catch (e) { err = String(e.message || e); }
+    const nowList = got.now.length ? got.now : titlesFromListings();
+    const soonList = got.soon.map((x) => ({ ...x, release: parseRelease(x.releaseText) }))
+      .filter((x) => !nowList.some((y) => sameMovie(y.title, x.title)))
       .sort((a, b) => (a.release || '9999').localeCompare(b.release || '9999'));
-    const err = [now, soon].map((x) => x && x.error).filter(Boolean)[0] || '';
-    if (!nowList.length && !soonList.length) throw new Error(err || 'AMC’s movie pages came back empty');
-    const fresh = { at: Date.now(), now: nowList, soon: soonList, partial: err || (!Array.isArray(now) || !now.length ? 'now from listings' : '') };
+    report.catalogTries = tries;
+    if (!nowList.length && !soonList.length) {
+      // Keep the last good lists; just note the failed try so it isn't retried every launch.
+      saveCatalog({ ...(c || { at: 0, now: [], soon: [] }), lastTry: Date.now(), tries });
+      throw new Error(err || 'AMC’s movie pages came back empty');
+    }
+    const fresh = { at: Date.now(), lastTry: Date.now(), now: nowList, soon: soonList, tries,
+      nowFrom: got.now.length ? 'amc' : 'listings', soonFrom: soonList.length ? 'amc' : '' };
     saveCatalog(fresh);
     return fresh;
   })();
   try { return await catalogBusy; } finally { catalogBusy = null; }
+}
+
+// ---------- genres & Rotten Tomatoes scores ----------
+// Once a day, one Claude call with web search looks up the genre and Rotten
+// Tomatoes score of every film on AMC's lists (and your to-watch list), plus
+// films opening in US theaters over the next 8 weeks: a backup Coming Soon
+// list when AMC's page can't be read. About 10-25 cents a day, only on days
+// the app is opened. Kept on this phone.
+const INFO_FRESH_H = 24, INFO_RETRY_H = 6, INFO_SEARCHES = 5;
+const infoPath = () => { const fm = FileManager.local(); return fm.joinPath(fm.documentsDirectory(), 'seat-scout-movie-info.json'); };
+let infoMem = null, infoBusy = null;
+function loadInfo() {
+  if (infoMem) return infoMem;
+  try { const fm = FileManager.local(); if (fm.fileExists(infoPath())) infoMem = JSON.parse(fm.readString(infoPath())); } catch (e) { /* none yet */ }
+  return infoMem || (infoMem = { at: 0, movies: {}, soon: [] });
+}
+function saveInfo(x) { infoMem = x; try { FileManager.local().writeString(infoPath(), JSON.stringify(x)); } catch (e) { /* memory only */ } }
+function infoFor(title) {
+  const m = loadInfo().movies || {};
+  const k = Object.keys(m).find((t) => sameMovie(t, title));
+  return k ? m[k] : null;
+}
+async function askClaudeSearch(key, system, user) {
+  const viaInvite = isInviteCode(key);
+  const messages = [{ role: 'user', content: user }];
+  let container = null, res = null;
+  const rec = { call: 'movie info', search: curSearch ? curSearch.n : undefined, effort: 'low', fast: false, searches: 0 };
+  perf.claude.push(rec); keepLast(perf.claude);
+  const began = Date.now();
+  // A long search can pause; the request is sent again with what came back, up to 3 times.
+  for (let turn = 0; turn < 4; turn++) {
+    const req = new Request(viaInvite ? PROXY_URL : 'https://api.anthropic.com/v1/messages');
+    req.method = 'POST';
+    req.timeoutInterval = 300;
+    req.headers = { ...(viaInvite ? { 'x-seat-scout-code': key } : { 'x-api-key': key }),
+      'anthropic-version': '2023-06-01', 'anthropic-beta': 'server-side-fallback-2026-07-01', 'content-type': 'application/json' };
+    req.body = JSON.stringify({ model: MODEL, max_tokens: 8000, system, messages,
+      tools: [{ type: 'web_search_20260318', name: 'web_search', max_uses: INFO_SEARCHES }],
+      output_config: { effort: 'low' }, fallbacks: 'default', ...(container ? { container } : {}) });
+    res = await withTimeout(req.loadJSON(), 240000, 'Claude (movie info)');
+    if (res.type === 'error') { rec.error = String(res.error && res.error.message || 'error').slice(0, 120); throw new Error(`Claude: ${rec.error}`); }
+    if (res.usage) { rec.tokensIn = (rec.tokensIn || 0) + res.usage.input_tokens; rec.tokensOut = (rec.tokensOut || 0) + res.usage.output_tokens; rec.searches += (res.usage.server_tool_use && res.usage.server_tool_use.web_search_requests) || 0; }
+    if (res.container && res.container.id) container = res.container.id;
+    if (res.stop_reason !== 'pause_turn') break;
+    messages.push({ role: 'assistant', content: res.content });
+  }
+  rec.wallSecs = secs(Date.now() - began);
+  if (res.stop_reason === 'refusal') throw new Error('Claude declined this request.');
+  return (res.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
+}
+async function refreshInfo(force = false) {
+  const info = loadInfo();
+  if (!runCtx) return info;
+  const age = Date.now() - (info.at || 0), tried = Date.now() - (info.lastTry || 0);
+  const c = loadCatalog() || { now: [], soon: [] };
+  const titles = [...new Set([...(c.now || []), ...(c.soon || [])].map((x) => x.title).concat(loadWatch().map((w) => w.title)))].slice(0, 70);
+  const missing = titles.filter((t) => !infoFor(t));
+  if (!force && ((age < INFO_FRESH_H * 3600000 && !missing.length) || tried < INFO_RETRY_H * 3600000)) return info;
+  if (infoBusy) return infoBusy;
+  infoBusy = (async () => {
+    saveInfo({ ...info, lastTry: Date.now() });
+    const text = await askClaudeSearch(runCtx.key,
+      'You look up movie facts for Seat Scout, an app that finds AMC seats in New York. Be accurate: leave a field empty rather than guess.',
+      `Today is ${stamp(new Date())}.\n\nFilms (from AMC's lists and the user's to-watch list):\n${titles.map((t) => `- ${t}`).join('\n') || '(none yet)'}\n\nFor each film: its main genres (one or two, e.g. "Sci-fi, action"), and its Rotten Tomatoes Tomatometer score as a whole number (null if it has no score yet or you can't find it: never estimate).\n\nAlso list up to 15 films opening in US theaters over the next 8 weeks (wide releases first): exact title, opening date, genres, and Tomatometer if it already has one.\n\nUse few searches (you have ${INFO_SEARCHES}): a current box-office or Rotten Tomatoes roundup, and an upcoming release calendar.\n\nReply with only this JSON, no other text:\n{"movies":[{"title":"","genre":"","rt":null}],"comingSoon":[{"title":"","opens":"YYYY-MM-DD","genre":"","rt":null}]}`);
+    const j = JSON.parse((/\{[\s\S]*\}/.exec(text.replace(/```json|```/g, '')) || ['{}'])[0]);
+    const movies = { ...(info.movies || {}) };
+    (j.movies || []).forEach((m) => { if (m && m.title) movies[m.title] = { genre: String(m.genre || '').slice(0, 40), rt: Number.isFinite(m.rt) ? m.rt : null, at: Date.now() }; });
+    (j.comingSoon || []).forEach((m) => { if (m && m.title && !movies[m.title]) movies[m.title] = { genre: String(m.genre || '').slice(0, 40), rt: Number.isFinite(m.rt) ? m.rt : null, at: Date.now() }; });
+    const soon = (j.comingSoon || []).filter((m) => m && m.title && /^\d{4}-\d\d-\d\d$/.test(m.opens || ''))
+      .map((m) => ({ title: m.title, release: m.opens })).sort((a, b) => a.release.localeCompare(b.release));
+    const fresh = { at: Date.now(), lastTry: Date.now(), movies, soon };
+    saveInfo(fresh);
+    return fresh;
+  })();
+  try { return await infoBusy; } catch (e) { report.infoError = String(e); return loadInfo(); } finally { infoBusy = null; }
+}
+// "Sci-fi · 🍅 92%"
+function infoLine(title) {
+  const i = infoFor(title);
+  if (!i) return '';
+  return [i.genre, Number.isFinite(i.rt) ? `🍅 ${i.rt}%` : ''].filter(Boolean).join(' · ');
+}
+// Coming soon: AMC's list when it could be read, plus the web list for anything it lacks.
+function soonList() {
+  const c = loadCatalog() || { now: [], soon: [] };
+  const amc = c.soon || [];
+  const web = (loadInfo().soon || []).filter((x) => x.release >= ymd(new Date())
+    && !amc.some((y) => sameMovie(y.title, x.title)) && !(c.now || []).some((y) => sameMovie(y.title, x.title)));
+  return [...amc.map((x) => ({ ...x, from: 'amc' })), ...web.map((x) => ({ ...x, from: 'web' }))]
+    .sort((a, b) => (a.release || '9999').localeCompare(b.release || '9999'));
 }
 function catalogView() {
   const c = loadCatalog();
   const list = loadWatch();
   const on = (t) => watchFind(list, t) >= 0;
   const row = (x, playing) => ({ t: x.title, on: on(x.title), playing,
-    sub: [playing ? String(x.runtime || '').toLowerCase() : releaseLabel(x.release) || (x.releaseText ? `opens ${x.releaseText}` : ''), on(x.title) ? 'on your list' : ''].filter(Boolean).join(' · ') });
+    sub: [playing ? String(x.runtime || '').toLowerCase() : releaseLabel(x.release) || (x.releaseText ? `opens ${x.releaseText}` : ''),
+      infoLine(x.title), x.from === 'web' ? 'not on AMC yet' : '', on(x.title) ? 'on your list' : ''].filter(Boolean).join(' · ') });
   const nowRows = c ? (c.now || []).map((x) => row(x, true)) : [];
-  const soonRows = c ? (c.soon || []).map((x) => row(x, false)) : [];
+  const soonRows = soonList().map((x) => row(x, false));
+  const ago = c && c.at ? (Date.now() - c.at < 3600000 ? 'just now' : `${Math.round((Date.now() - c.at) / 3600000)}h ago`) : '';
+  const notes = [ago ? `From AMC, ${ago}` : '', c && c.nowFrom === 'listings' ? 'now playing from theater listings' : '',
+    c && !(c.soon || []).length && soonRows.length ? 'coming soon from the web (AMC’s page couldn’t be read)' : ''].filter(Boolean);
   return { open: catalogOpen, now: nowRows, soon: soonRows, count: nowRows.length + soonRows.length,
-    status: catalogStatus || (c && catalogOpen ? `From AMC, ${Date.now() - c.at < 3600000 ? 'just now' : `${Math.round((Date.now() - c.at) / 3600000)}h ago`}${c.partial === 'now from listings' ? ' (now playing from theater listings)' : ''}` : '') };
+    status: catalogStatus || (catalogOpen ? notes.join(' · ') : '') };
 }
 async function toggleCatalog() {
   catalogOpen = !catalogOpen;
   const c = loadCatalog();
-  const stale = !c || Date.now() - c.at > CATALOG_FRESH_H * 3600000;
-  if (catalogOpen && stale) catalogStatus = 'Loading from AMC… (about 20 seconds)';
+  const have = c && ((c.now || []).length || (c.soon || []).length);
+  if (catalogOpen && !have) catalogStatus = catalogBusy ? 'Reading AMC’s lists… (about 20 seconds, once a day)' : 'Reading AMC’s lists… (about 20 seconds, once a day)';
   state.catalog = catalogView();
   await draw();
-  if (catalogOpen && stale) await updateCatalog(true);
+  // Cached lists show at once; only a first-ever open waits for AMC.
+  if (catalogOpen && !have) await updateCatalog(true);
 }
 async function updateCatalog(force) {
   try { await refreshCatalog(force); catalogStatus = ''; } catch (e) {
-    catalogStatus = `Couldn’t read AMC’s movie lists (${String(e.message || e).slice(0, 80)}). Tap the heading twice to try again.`;
+    catalogStatus = `Couldn’t read AMC’s movie lists (${String(e.message || e).slice(0, 80)}).`;
     report.catalogError = String(e);
   }
+  if (state.catalog) { state.catalog = catalogView(); state.watch = watchView(); await draw(); }
+  // Then genres and scores (once a day), and show them when they arrive.
+  await refreshInfo(false);
   if (state.catalog) { state.catalog = catalogView(); state.watch = watchView(); await draw(); }
 }
 async function catalogAdd(title) {
@@ -594,6 +730,7 @@ a.btn.sel{border-color:var(--red);color:var(--redText)}
 .alts a{padding:10px 15px;border-radius:99px;border:1px solid var(--red);color:var(--text);text-decoration:none;font-weight:650;font-size:15px}
 .wl a.rm{color:var(--muted);font-size:15px;padding:6px 4px 6px 12px;border:0;flex:none}
 .wl .hint{color:var(--muted);font-size:14px;padding:4px 2px}
+a.dbg{display:inline-block;margin:0 0 6px;color:var(--muted);font-size:14px;text-decoration:underline;text-underline-offset:3px}
 a.cathead{display:block;margin:22px 0 4px;padding:12px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line);color:var(--text);text-decoration:none;font-weight:750;font-size:16px}
 .wl a.rm.on{color:var(--redText)}
 .rk.wl a.addm{display:inline-block;border:0;padding:12px 2px 4px;margin:0;color:var(--redText);text-decoration:none;font-weight:700;font-size:15px}
@@ -697,6 +834,7 @@ function render(s){
     m.appendChild(btn('cathead',(cg.open?'▾ ':'▸ ')+'In theaters & coming soon'+(cg.count?' · '+cg.count:''),'seatscout://catalog'));
     if(cg.open){
       if(cg.status)m.appendChild(el('div','note',cg.status));
+      m.appendChild(btn('dbg',s.debugCopied?'✓ Copied: paste it to Claude':'Copy details for Claude','seatscout://debug'));
       [['Now playing · tap for seats',cg.now],['Coming soon · tap + to save',cg.soon]].forEach(function(sec){
         if(!sec[1]||!sec[1].length)return;
         label(m,sec[0]);
@@ -779,7 +917,10 @@ const sessionPath = () => { const fm = FileManager.local(); return fm.joinPath(f
 // the request was read) and what came back, then this run's steps.
 function debugReport() {
   const turns = convo.map((t) => ({ user: t.user, plan: t.plan, answer: t.answer }));
-  return JSON.stringify({ ...report, perf: perfSummary(), turns }, null, 2);
+  const cat = loadCatalog();
+  const info = loadInfo();
+  return JSON.stringify({ ...report, catalog: cat ? { at: cat.at, lastTry: cat.lastTry, now: (cat.now || []).length, soon: (cat.soon || []).length, nowFrom: cat.nowFrom, tries: cat.tries } : null,
+    movieInfo: { at: info.at, lastTry: info.lastTry, titles: Object.keys(info.movies || {}).length, webSoon: (info.soon || []).length }, perf: perfSummary(), turns }, null, 2);
 }
 function saveSession() {
   if (!convo.length) return;
@@ -1063,7 +1204,7 @@ const LISTY = /\b(list|watch\s*list|to[-\s]?watch|save|add|remove|delete|later|r
 async function routeMessage(text, forceAdd) {
   const c = loadCatalog();
   const lines = (xs, f) => xs.slice(0, 150).map(f).join('\n');
-  const catalogText = c ? `AMC Now Playing:\n${lines(c.now || [], (x) => `- ${x.title}`) || '(none)'}\n\nAMC Coming Soon:\n${lines(c.soon || [], (x) => `- ${x.title}${x.release ? ` (opens ${x.release})` : ''}`) || '(none)'}` : '(AMC’s lists not read yet: use your own knowledge of current and upcoming films)';
+  const catalogText = c ? `AMC Now Playing:\n${lines(c.now || [], (x) => `- ${x.title}`) || '(none)'}\n\nComing Soon:\n${lines(soonList(), (x) => `- ${x.title}${x.release ? ` (opens ${x.release})` : ''}`) || '(none)'}` : '(AMC’s lists not read yet: use your own knowledge of current and upcoming films)';
   const list = loadWatch().map((w) => `- ${w.title}`).join('\n') || '(empty)';
   const discussed = convo.length ? currentMovie() : '';
   return askClaude(runCtx.key,
@@ -1860,8 +2001,7 @@ async function run() {
       await draw();
       markLaunch('ready for a message');
       // Refresh AMC's Now Playing / Coming Soon in the background (at most every 12h).
-      const c = loadCatalog();
-      if (!c || Date.now() - c.at > CATALOG_FRESH_H * 3600000) updateCatalog(false).catch(() => {});
+      updateCatalog(false).catch(() => {}); // does nothing unless a day has passed
     }
     await closed;
     return;
