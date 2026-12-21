@@ -1,0 +1,106 @@
+'use strict';
+// Shared movie lists on the server (proxy-worker.js, 1.57+): only the owner's
+// phone can send AMC's lists, anyone can read them, and the daily lookup runs
+// once and is kept.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const path = require('path');
+
+const src = fs.readFileSync(path.join(__dirname, '..', 'proxy-worker.js'), 'utf8').replace('export default', 'const worker =');
+const load = (fetchImpl) => new Function('fetch', `${src}\nreturn { worker, cleanCatalog, parseInfo };`)(fetchImpl);
+
+const OWNER = 'owner-secret-123456';
+function env() {
+  const kv = new Map();
+  return { OWNER_CODE: OWNER, ANTHROPIC_API_KEY: 'k', kv,
+    SEATSCOUT: {
+      get: async (k, t) => (kv.has(k) ? (t === 'json' ? JSON.parse(kv.get(k)) : kv.get(k)) : null),
+      put: async (k, v) => { kv.set(k, v); },
+    } };
+}
+const req = (p, { method = 'GET', owner, body } = {}) => new Request(`https://w.example${p}`, {
+  method, body: body && JSON.stringify(body), headers: { ...(owner ? { 'x-seat-scout-owner': owner } : {}), 'cf-connecting-ip': '1.2.3.4' } });
+const claudeReply = (text) => async () => new Response(JSON.stringify({ type: 'message', stop_reason: 'end_turn',
+  content: [{ type: 'text', text }], usage: { input_tokens: 1000, output_tokens: 500, server_tool_use: { web_search_requests: 3 } } }));
+
+test('cleanCatalog keeps titles and short facts only', () => {
+  const { cleanCatalog } = load();
+  const c = cleanCatalog({ now: [{ title: ' Behemoth ', runtime: '2 hr 10 min', evil: '<script>' }, { title: '' }, null],
+    soon: [{ title: 'Dune', releaseText: 'Opens Mar 4', release: '2027-03-04' }, { title: 'X', release: 'soon' }] });
+  assert.deepStrictEqual(c.now, [{ title: 'Behemoth', runtime: '2 hr 10 min' }]);
+  assert.deepStrictEqual(c.soon[0], { title: 'Dune', releaseText: 'Opens Mar 4', release: '2027-03-04' });
+  assert.strictEqual(c.soon[1].release, undefined);
+  assert.strictEqual(cleanCatalog({ now: [], soon: [{ title: 'a' }] }), null);
+  assert.strictEqual(cleanCatalog({ now: Array.from({ length: 400 }, (_, i) => ({ title: `M${i}` })) }).now.length, 150);
+});
+
+test('parseInfo merges with what was known and drops old entries', () => {
+  const { parseInfo } = load();
+  const now = Date.now();
+  const prev = { movies: { Old: { genre: 'Drama', rt: 50, at: now - 90 * 86400000 }, Kept: { genre: 'Comedy', rt: 70, at: now - 86400000 } } };
+  const out = parseInfo('```json\n{"movies":[{"title":"Behemoth","genre":"Horror","rt":88}],"comingSoon":[{"title":"Dune","opens":"2027-03-04","genre":"Sci-fi","rt":null}]}\n```', prev, now);
+  assert.deepStrictEqual(Object.keys(out.movies).sort(), ['Behemoth', 'Dune', 'Kept']);
+  assert.strictEqual(out.movies.Behemoth.rt, 88);
+  assert.deepStrictEqual(out.soon, [{ title: 'Dune', release: '2027-03-04' }]);
+  assert.throws(() => parseInfo('sorry, no', prev, now));
+});
+
+test('only the owner can send lists; anyone can read them', async () => {
+  const { worker } = load();
+  const e = env();
+  const body = { now: [{ title: 'Behemoth' }], soon: [{ title: 'Dune' }] };
+  assert.strictEqual((await worker.fetch(req('/shared/catalog', { method: 'POST', body }), e)).status, 401);
+  assert.strictEqual((await worker.fetch(req('/shared/catalog', { method: 'POST', owner: 'owner-secret-123457', body }), e)).status, 401);
+  assert.strictEqual((await worker.fetch(req('/shared/check', { method: 'POST', owner: OWNER }), e)).status, 200);
+  const ok = await worker.fetch(req('/shared/catalog', { method: 'POST', owner: OWNER, body }), e);
+  assert.strictEqual(ok.status, 200);
+  const got = await (await worker.fetch(req('/shared'), e)).json();
+  assert.deepStrictEqual(got.catalog.now, [{ title: 'Behemoth' }]);
+  assert.strictEqual(got.info, null);
+});
+
+test('wrong owner codes lock the address out for the hour', async () => {
+  const { worker } = load();
+  const e = env();
+  for (let i = 0; i < 10; i++) await worker.fetch(req('/shared/check', { method: 'POST', owner: 'nope-nope-nope-nope' }), e);
+  assert.strictEqual((await worker.fetch(req('/shared/check', { method: 'POST', owner: OWNER }), e)).status, 429);
+});
+
+test('the daily lookup runs once, is kept, and is counted', async () => {
+  let calls = 0;
+  const fake = async (...a) => { calls++; return claudeReply('{"movies":[{"title":"Behemoth","genre":"Horror","rt":88}],"comingSoon":[]}')(...a); };
+  const { worker } = load(fake);
+  const e = env();
+  await worker.fetch(req('/shared/catalog', { method: 'POST', owner: OWNER, body: { now: [{ title: 'Behemoth' }] } }), e);
+  const waits = [];
+  await worker.scheduled({}, e, { waitUntil: (p) => waits.push(p) });
+  await Promise.all(waits);
+  assert.strictEqual(calls, 1);
+  const got = await (await worker.fetch(req('/shared'), e)).json();
+  assert.strictEqual(got.info.movies.Behemoth.genre, 'Horror');
+  // A second run the same day does nothing, and the owner's request returns the kept copy.
+  const r = await (await worker.fetch(req('/shared/info', { method: 'POST', owner: OWNER }), e)).json();
+  assert.strictEqual(calls, 1);
+  assert.strictEqual(r.info.movies.Behemoth.rt, 88);
+  const usage = JSON.parse(e.kv.get(`usage:shared:${new Date().toISOString().slice(0, 7)}`));
+  assert.ok(usage.usd > 0.03 && usage.calls === 1);
+});
+
+test('a failed lookup keeps the old facts and waits before retrying', async () => {
+  let calls = 0;
+  const { worker } = load(async () => { calls++; return new Response(JSON.stringify({ type: 'error', error: { type: 'overloaded_error', message: 'busy' } })); });
+  const e = env();
+  e.kv.set('shared:info', JSON.stringify({ at: Date.now() - 30 * 3600000, movies: { A: { genre: 'Drama', rt: 1, at: Date.now() } }, soon: [] }));
+  const res = await worker.fetch(req('/shared/info', { method: 'POST', owner: OWNER }), e);
+  assert.strictEqual(res.status, 502);
+  assert.strictEqual(JSON.parse(e.kv.get('shared:info')).movies.A.genre, 'Drama');
+  await worker.fetch(req('/shared/info', { method: 'POST', owner: OWNER }), e);
+  assert.strictEqual(calls, 1);
+});
+
+test('the Claude proxy still answers POST / as before', async () => {
+  const { worker } = load();
+  const res = await worker.fetch(new Request('https://w.example/', { method: 'POST', body: '{}', headers: { 'x-seat-scout-code': 'short' } }), env());
+  assert.strictEqual(res.status, 401);
+});

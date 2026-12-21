@@ -15,6 +15,19 @@
 //
 // Also set a monthly spend limit in the Anthropic console: it is the backstop
 // if anything here is ever got around.
+//
+// Shared movie lists (1.57+): one copy for every phone instead of each phone
+// doing its own work.
+//   - AMC's Now Playing and Coming Soon lists can only be read on a phone (AMC
+//     blocks servers), so the owner's phone sends them here after reading AMC.
+//     Only a request carrying the secret OWNER_CODE may send them.
+//   - Genres, Rotten Tomatoes scores and upcoming films are looked up here once
+//     a day by a Cron Trigger (one Claude web search, about 10-25 cents a day,
+//     on the key above; totals in  usage:shared:<YYYY-MM>).
+//   - Every phone reads both with  GET /shared  (no code needed: it is public
+//     movie information, nothing personal).
+// Needs: a secret named OWNER_CODE (the owner's phone asks for it once), and a
+// Cron Trigger (Settings > Triggers > Cron Triggers), e.g.  17 10 * * *  (daily).
 
 const MODEL = 'claude-opus-5-5';
 const PRICES = { standard: [4, 20], fast: [8, 40] }; // $ per million tokens, in / out
@@ -39,6 +52,13 @@ const SYSTEM_PREFIXES = ['You plan movie outings', 'You read messages typed into
 const INFO_PREFIX = 'You look up movie facts for Seat Scout';
 const MAX_SEARCHES = 6;
 const SEARCH_USD = 0.01; // $10 per 1,000 searches
+
+// Shared lists.
+const SHARED_MAX_TITLES = 150;
+const INFO_FRESH_MS = 20 * 3600000;  // the daily lookup skips a run if one ran this recently
+const INFO_RETRY_MS = 6 * 3600000;   // and waits this long after a failed one
+const INFO_SEARCHES = 5;
+const INFO_KEEP_MS = 60 * 86400000;  // forget a film's facts after 60 days
 
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json' } });
 const err = (status, type, message) => json({ type: 'error', error: { type, message } }, status);
@@ -92,8 +112,125 @@ function sanitize(body, allowFast) {
   return out;
 }
 
+// An uploaded AMC list, rebuilt field by field: titles and a few short facts only.
+function cleanCatalog(body) {
+  const str = (v, n) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, n) : '');
+  const list = (a) => (Array.isArray(a) ? a : []).slice(0, SHARED_MAX_TITLES).map((x) => {
+    const title = str(x && x.title, 150);
+    if (!title) return null;
+    const out = { title };
+    const runtime = str(x.runtime, 40), releaseText = str(x.releaseText, 60);
+    if (runtime) out.runtime = runtime;
+    if (releaseText) out.releaseText = releaseText;
+    if (typeof x.release === 'string' && /^\d{4}-\d\d-\d\d$/.test(x.release)) out.release = x.release;
+    return out;
+  }).filter(Boolean);
+  if (!body || typeof body !== 'object') return null;
+  const now = list(body.now), soon = list(body.soon);
+  return now.length ? { now, soon } : null;
+}
+
+const ymdUTC = (d) => d.toISOString().slice(0, 10);
+function infoPrompt(titles, today) {
+  return `Today is ${today}.\n\nFilms (from AMC's lists):\n${titles.map((t) => `- ${t}`).join('\n') || '(none yet)'}\n\nFor each film: its main genres (one or two, e.g. "Sci-fi, action"), and its Rotten Tomatoes Tomatometer score as a whole number (null if it has no score yet or you can't find it: never estimate).\n\nAlso list up to 15 films opening in US theaters over the next 8 weeks (wide releases first): exact title, opening date, genres, and Tomatometer if it already has one.\n\nUse few searches (you have ${INFO_SEARCHES}): a current box-office or Rotten Tomatoes roundup, and an upcoming release calendar.\n\nReply with only this JSON, no other text:\n{"movies":[{"title":"","genre":"","rt":null}],"comingSoon":[{"title":"","opens":"YYYY-MM-DD","genre":"","rt":null}]}`;
+}
+// Claude's reply, merged into what was known before.
+function parseInfo(text, prev, now) {
+  const j = JSON.parse((/\{[\s\S]*\}/.exec(String(text).replace(/```json|```/g, '')) || ['{}'])[0]);
+  const movies = {};
+  Object.entries((prev && prev.movies) || {}).forEach(([t, m]) => { if (m && now - (m.at || 0) < INFO_KEEP_MS) movies[t] = m; });
+  const put = (m) => { if (m && typeof m.title === 'string' && m.title.trim()) movies[m.title.trim().slice(0, 150)] = { genre: String(m.genre || '').slice(0, 40), rt: Number.isFinite(m.rt) ? m.rt : null, at: now }; };
+  (j.movies || []).forEach(put);
+  (j.comingSoon || []).forEach(put);
+  const soon = (j.comingSoon || []).filter((m) => m && typeof m.title === 'string' && /^\d{4}-\d\d-\d\d$/.test(m.opens || ''))
+    .map((m) => ({ title: m.title.trim().slice(0, 150), release: m.opens })).sort((a, b) => a.release.localeCompare(b.release));
+  if (!(j.movies || []).length && !soon.length) throw new Error('no movie facts in the reply');
+  return { at: now, movies, soon };
+}
+
+// The daily lookup: one Claude call with web search, sent again if it pauses.
+async function runInfo(env, force = false) {
+  const prev = (await env.SEATSCOUT.get('shared:info', 'json')) || null;
+  const now = Date.now();
+  if (!force && prev && (now - (prev.at || 0) < INFO_FRESH_MS || now - (prev.lastTry || 0) < INFO_RETRY_MS)) return prev;
+  await env.SEATSCOUT.put('shared:info', JSON.stringify({ ...(prev || { at: 0, movies: {}, soon: [] }), lastTry: now }));
+  const cat = (await env.SEATSCOUT.get('shared:catalog', 'json')) || { now: [], soon: [] };
+  const titles = [...new Set([...(cat.now || []), ...(cat.soon || [])].map((x) => x.title))].slice(0, 70);
+  const messages = [{ role: 'user', content: infoPrompt(titles, ymdUTC(new Date())) }];
+  let container = null, res = null, cost = 0;
+  for (let turn = 0; turn < 4; turn++) {
+    const r = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: { 'x-api-key': env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01', 'anthropic-beta': 'server-side-fallback-2026-07-01', 'content-type': 'application/json' },
+      body: JSON.stringify({ model: MODEL, max_tokens: 8000, fallbacks: 'default', output_config: { effort: 'low' },
+        system: `${INFO_PREFIX}, an app that finds AMC seats in New York. Be accurate: leave a field empty rather than guess.`,
+        tools: [{ type: 'web_search_20260318', name: 'web_search', max_uses: INFO_SEARCHES }], messages, ...(container ? { container } : {}) }),
+    });
+    res = await r.json();
+    if (res.usage) {
+      const [pin, pout] = PRICES.standard;
+      cost += (res.usage.input_tokens * pin + res.usage.output_tokens * pout) / 1e6
+        + ((res.usage.server_tool_use && res.usage.server_tool_use.web_search_requests) || 0) * SEARCH_USD;
+    }
+    if (res.type === 'error' || res.stop_reason !== 'pause_turn') break;
+    if (res.container && res.container.id) container = res.container.id;
+    messages.push({ role: 'assistant', content: res.content });
+  }
+  const usageKey = `usage:shared:${new Date().toISOString().slice(0, 7)}`;
+  const u = (await env.SEATSCOUT.get(usageKey, 'json')) || { calls: 0, usd: 0 };
+  await env.SEATSCOUT.put(usageKey, JSON.stringify({ calls: u.calls + 1, usd: round(u.usd + cost) }));
+  if (!res || res.type === 'error') throw new Error(`Claude: ${(res && res.error && res.error.message) || 'no reply'}`);
+  const text = (res.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
+  const fresh = { ...parseInfo(text, prev, now), lastTry: now };
+  await env.SEATSCOUT.put('shared:info', JSON.stringify(fresh));
+  return fresh;
+}
+
+// Is this the owner's phone? Wrong guesses count toward the same hourly lockout as invite codes.
+async function isOwner(request, env, badKey) {
+  const given = (request.headers.get('x-seat-scout-owner') || '').trim();
+  const want = String(env.OWNER_CODE || '');
+  if (want.length >= MIN_CODE_LENGTH && given.length === want.length) {
+    let diff = 0;
+    for (let i = 0; i < want.length; i++) diff |= want.charCodeAt(i) ^ given.charCodeAt(i);
+    if (!diff) return true;
+  }
+  await bump(env, badKey);
+  return false;
+}
+
+async function shared(request, env, path) {
+  if (request.method === 'GET' && path === '/shared') {
+    const [catalog, info] = await Promise.all([env.SEATSCOUT.get('shared:catalog', 'json'), env.SEATSCOUT.get('shared:info', 'json')]);
+    return json({ catalog: catalog || null, info: info || null });
+  }
+  if (request.method !== 'POST' || !['/shared/catalog', '/shared/info', '/shared/check'].includes(path)) return err(404, 'not_found_error', 'Seat Scout proxy');
+  const badKey = `bad:${request.headers.get('cf-connecting-ip') || 'unknown'}:${hourKey()}`;
+  if ((Number(await env.SEATSCOUT.get(badKey)) || 0) >= BAD_CODES_PER_HOUR) return err(429, 'rate_limit_error', 'Too many wrong codes. Try again in an hour.');
+  if (!(await isOwner(request, env, badKey))) return err(401, 'authentication_error', 'Only the owner’s phone can update the shared lists.');
+  if (path === '/shared/check') return json({ ok: true });
+  if (path === '/shared/catalog') {
+    const raw = await request.text();
+    if (raw.length > MAX_BODY_BYTES) return err(400, 'invalid_request_error', 'Request too large.');
+    let c = null;
+    try { c = cleanCatalog(JSON.parse(raw)); } catch (e) { c = null; }
+    if (!c) return err(400, 'invalid_request_error', 'Expected {now:[{title}], soon:[{title}]}.');
+    const saved = { at: Date.now(), ...c };
+    await env.SEATSCOUT.put('shared:catalog', JSON.stringify(saved));
+    return json({ ok: true, at: saved.at, now: c.now.length, soon: c.soon.length });
+  }
+  // The owner's phone asks for the daily lookup when the Cron Trigger hasn't run.
+  try { return json({ info: await runInfo(env) }); } catch (e) { return err(502, 'api_error', String(e.message || e).slice(0, 200)); }
+}
+
 export default {
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(runInfo(env).catch(() => {}));
+  },
+
   async fetch(request, env) {
+    const path = new URL(request.url).pathname.replace(/\/+$/, '');
+    if (path.startsWith('/shared')) return shared(request, env, path);
     if (request.method !== 'POST') return err(404, 'not_found_error', 'Seat Scout proxy');
 
     // Guessing codes: each address gets a few wrong tries an hour. A valid code
