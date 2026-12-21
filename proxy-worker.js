@@ -59,6 +59,8 @@ const INFO_FRESH_MS = 20 * 3600000;  // the daily lookup skips a run if one ran 
 const INFO_RETRY_MS = 6 * 3600000;   // and waits this long after a failed one
 const INFO_SEARCHES = 6;
 const SCORE_SEARCHES = 8;     // second pass, for scores the first one left blank
+const FILL_SEARCHES = 6;      // third pass: synopses of coming films and genres the first left blank
+const FILL_MAX = 30;          // titles per gap-filling pass
 const INFO_VERSION = 3;      // 2: each film's language; 3: details of coming films. An older copy is looked up again
 const INFO_KEEP_MS = 60 * 86400000;  // forget a film's facts after 60 days
 
@@ -135,6 +137,41 @@ function infoPrompt(titles, today) {
 // Second pass: the Tomatometer of each film playing now that the first pass left blank.
 function scoresPrompt(titles, today) {
   return `Today is ${today}.\n\nFind the current Rotten Tomatoes Tomatometer score of each of these films, playing in US theaters now. Search Rotten Tomatoes for each one (several films can share a search). Use null only if Rotten Tomatoes really has no Tomatometer for it yet (too few reviews, or a re-release/event without its own page): never estimate.\n\n${titles.map((t) => `- ${t}`).join('\n')}\n\nReply with only this JSON, no other text:\n{"movies":[{"title":"","rt":null}]}`;
+}
+function fillPrompt(soon, now, today) {
+  return `Today is ${today}.\n\nFill in what's missing about these films. Search for them (several films can share a search).${soon.length ? `\n\nNot yet open (or just opening) in US theaters: for each, a "premise": one plain sentence of at most 15 words saying what it's about. Always give it when you can find it. Also, only if notable: "studio" (a label that tells you something, like A24, Neon, Pixar, Blumhouse; never a general distributor), "director" (one many moviegoers know by name), "stars" (at most two leads many moviegoers know), "basis" (e.g. "Sequel to …", "Based on the bestselling novel"), "buzz" (real festival or award attention). Leave those empty when unsure.\n${soon.map((t) => `- ${t}`).join('\n')}` : ''}${now.length ? `\n\nPlaying now: for each, its main genres (one or two, e.g. "Drama, thriller") and original language.\n${now.map((t) => `- ${t}`).join('\n')}` : ''}\n\nNever guess: leave a field empty if you can't find it.\n\nReply with only this JSON, no other text:\n{"movies":[{"title":"","genre":"","lang":"","premise":"","studio":"","director":"","stars":[],"basis":"","buzz":""}]}`;
+}
+// Merges a gap-filling reply: fills blanks, never overwrites what's known.
+function mergeFill(info, text, now) {
+  const j = extractJson(text);
+  let found = 0;
+  (j.movies || []).forEach((m) => {
+    if (!m || typeof m.title !== 'string') return;
+    const t = Object.keys(info.movies).find((k) => k.toLowerCase() === line(m.title, 150).toLowerCase());
+    if (!t) return; // only films asked about
+    const old = info.movies[t], d = details(m);
+    const add = { genre: line(m.genre, 40), lang: line(m.lang, 30), ...d };
+    const gained = Object.keys(add).filter((k) => add[k] && add[k].length && !(old[k] && old[k].length));
+    if (!gained.length) return;
+    info.movies[t] = { ...old, ...Object.fromEntries(gained.map((k) => [k, add[k]])), at: now };
+    found++;
+  });
+  return found;
+}
+// Titles with gaps: coming films without a synopsis, playing films without a genre.
+function gaps(info, cat) {
+  const has = (t, k) => { const m = (info.movies || {})[t]; return !!(m && m[k]); };
+  const nowT = [...new Set((cat.now || []).map((x) => x.title))];
+  const soonT = [...new Set([...(cat.soon || []).map((x) => x.title), ...(info.soon || []).map((x) => x.title)])].filter((t) => !nowT.includes(t));
+  return { soon: soonT.filter((t) => !has(t, 'premise')).slice(0, FILL_MAX), now: nowT.filter((t) => !has(t, 'genre')).slice(0, Math.max(0, FILL_MAX - 20)) };
+}
+async function runFill(env, info, cat, now) {
+  const g = gaps(info, cat);
+  if (!g.soon.length && !g.now.length) return false;
+  g.soon.concat(g.now).forEach((t) => { if (!info.movies[t]) info.movies[t] = { genre: '', lang: '', rt: null, at: now }; });
+  info.fillTry = now;
+  try { info.fillFound = mergeFill(info, await askSearch(env, fillPrompt(g.soon, g.now, ymdUTC(new Date(now))), FILL_SEARCHES), now); delete info.fillError; } catch (e) { info.fillError = String(e.message || e).slice(0, 120); }
+  return true;
 }
 // What makes a coming film worth a look: kept only when Claude gave it.
 function details(m) {
@@ -217,7 +254,14 @@ async function runInfo(env, force = false) {
   const missing = prev ? titles.filter((t) => !(prev.movies || {})[t]) : titles;
   const sameKind = prev && prev.v === INFO_VERSION;
   const fresh = sameKind && now - (prev.at || 0) < INFO_FRESH_MS && !missing.length;
-  if (!force && prev && (fresh || now - (prev.lastTry || 0) < INFO_RETRY_MS)) return prev;
+  if (!force && prev && (fresh || now - (prev.lastTry || 0) < INFO_RETRY_MS)) {
+    // Between daily lookups: fill gaps (synopses, genres) at most every 6 hours.
+    if (sameKind && now - (prev.fillTry || 0) >= INFO_RETRY_MS) {
+      const info = { ...prev, movies: { ...prev.movies } };
+      if (await runFill(env, info, cat, now)) { if (info.fillFound) info.rev = now; await env.SEATSCOUT.put('shared:info', JSON.stringify(info)); return info; }
+    }
+    return prev;
+  }
   await env.SEATSCOUT.put('shared:info', JSON.stringify({ ...(prev || { at: 0, movies: {}, soon: [] }), lastTry: now }));
   const today = ymdUTC(new Date());
   const got = { ...parseInfo(await askSearch(env, infoPrompt(titles, today), INFO_SEARCHES), prev, now), lastTry: now };
@@ -225,6 +269,8 @@ async function runInfo(env, force = false) {
   if (blank.length) {
     try { got.scoresFound = mergeScores(got, await askSearch(env, scoresPrompt(blank, today), SCORE_SEARCHES), now); } catch (e) { got.scoresError = String(e.message || e).slice(0, 120); }
   }
+  await runFill(env, got, cat, now);
+  got.rev = now;
   await env.SEATSCOUT.put('shared:info', JSON.stringify(got));
   return got;
 }

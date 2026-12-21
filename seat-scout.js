@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.67';
+const VERSION = '1.68';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -738,17 +738,22 @@ async function refreshInfo(force = false) {
   const titles = [...new Set([...(c.now || []), ...(c.soon || [])].map((x) => x.title).concat(loadWatch().map((w) => w.title)))].slice(0, 70);
   // Only AMC's films count as missing: the server's daily lookup covers those.
   const missing = [...new Set([...(c.now || []), ...(c.soon || [])].map((x) => x.title))].filter((t) => !infoFor(t));
-  if (!force && age < INFO_FRESH_H * 3600000 && !missing.length) return info;
-  // The server looks these up once a day for everyone; use its copy when it
-  // has a newer one. (Checked before the retry wait: reading it is free.)
+  // The server looks these up once a day for everyone, and fills gaps
+  // (synopses, genres) in between: "rev" is when its copy last changed. Use
+  // its copy when it's newer. (Checked before the retry wait: reading it is free.)
   const useShared = (si) => {
-    const fresh = { at: si.at, lastTry: Date.now(), movies: { ...(loadInfo().movies || {}), ...(si.movies || {}) }, soon: si.soon || [], from: 'shared' };
+    const fresh = { at: si.at, rev: si.rev || si.at, lastTry: Date.now(), movies: { ...(loadInfo().movies || {}), ...(si.movies || {}) }, soon: si.soon || [], from: 'shared' };
     saveInfo(fresh);
     return fresh;
   };
+  const newer = (si) => si && si.at && (si.rev || si.at) > (info.rev || info.at || 0) && Date.now() - si.at < SHARED_INFO_OK_H * 3600000;
+  if (!force && age < INFO_FRESH_H * 3600000 && !missing.length) {
+    const s0 = await fetchShared().catch(() => null);
+    return newer(s0 && s0.info) ? useShared(s0.info) : info;
+  }
   const sh = await fetchShared();
   const si = sh && sh.info;
-  if (si && si.at && si.at > (info.at || 0) && Date.now() - si.at < SHARED_INFO_OK_H * 3600000) return useShared(si);
+  if (newer(si)) return useShared(si);
   // The owner's phone asks the server about missing films (it decides whether to look again).
   if (!force && tried < INFO_RETRY_H * 3600000 && !(ownerCode() && missing.length)) return info;
   if (infoBusy) return infoBusy;

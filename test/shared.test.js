@@ -199,3 +199,34 @@ test('coming films keep only the details Claude gave, and keep them on later run
   assert.strictEqual(b.movies.Pendulum.premise, "A hypnotist's session goes wrong.");
   assert.strictEqual(b.movies.Pendulum.genre, 'Horror');
 });
+
+test('between lookups, gaps are filled: synopses of coming films, genres of playing ones', async () => {
+  const prompts = [];
+  const { worker } = load(async (url, init) => {
+    prompts.push(JSON.parse(init.body).messages[0].content);
+    return claudeReply('{"movies":[{"title":"pendulum","premise":"A man relives one night to save his brother.","stars":["Someone Famous"],"genre":"Drama"},{"title":"The Debut","genre":"Drama","lang":"English"},{"title":"Behemoth","genre":"Comedy"},{"title":"Not Asked","premise":"x"}]}')();
+  });
+  const e = env();
+  const now = Date.now();
+  e.kv.set('shared:catalog', JSON.stringify({ at: now, now: [{ title: 'Behemoth' }, { title: 'The Debut' }], soon: [{ title: 'Pendulum' }] }));
+  e.kv.set('shared:info', JSON.stringify({ v: 3, at: now - 3600000, lastTry: now - 3600000,
+    movies: { Behemoth: { genre: 'Horror', rt: 88, at: now }, 'The Debut': { genre: '', lang: '', rt: 91, at: now }, Pendulum: { genre: 'Drama', lang: 'English', rt: null, at: now, basis: 'True story' } },
+    soon: [{ title: 'Lice', release: '2027-02-05' }] }));
+  const r = (await (await worker.fetch(req('/shared/info', { method: 'POST', owner: OWNER }), e)).json()).info;
+  assert.strictEqual(prompts.length, 1);
+  assert.match(prompts[0], /- Pendulum/);
+  assert.match(prompts[0], /- Lice/, 'web coming-soon films too');
+  assert.match(prompts[0], /- The Debut/);
+  assert.doesNotMatch(prompts[0], /- Behemoth/, 'already has a genre');
+  assert.strictEqual(r.movies.Pendulum.premise, 'A man relives one night to save his brother.');
+  assert.strictEqual(r.movies.Pendulum.basis, 'True story', 'kept');
+  assert.deepStrictEqual(r.movies.Pendulum.stars, ['Someone Famous']);
+  assert.strictEqual(r.movies['The Debut'].genre, 'Drama');
+  assert.strictEqual(r.movies['The Debut'].rt, 91);
+  assert.strictEqual(r.movies.Behemoth.genre, 'Horror', 'never overwritten');
+  assert.strictEqual(r.movies['Not Asked'], undefined, 'only films asked about');
+  assert.strictEqual(r.fillFound, 2);
+  // Within 6 hours: no second try, even with gaps left (Lice had no answer).
+  await worker.fetch(req('/shared/info', { method: 'POST', owner: OWNER }), e);
+  assert.strictEqual(prompts.length, 1);
+});
