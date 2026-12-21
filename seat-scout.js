@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.62';
+const VERSION = '1.63';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -499,6 +499,7 @@ const MORE_PROBE = function () {
   var els = document.querySelectorAll('button, a, [role="button"]');
   for (var i = 0; i < els.length && out.length < 12; i++) {
     var e = els[i], t = ((e.innerText || '') + ' ' + (e.getAttribute('aria-label') || '')).replace(/\s+/g, ' ').trim();
+    if (/^(more info|get tickets)/i.test(t)) continue;
     if (/more|next|page|all movies|see all|view all|\b\d+\b\s*$/i.test(t) && t.length < 60) out.push(t + (e.getAttribute('href') ? ' -> ' + e.getAttribute('href').slice(0, 80) : ''));
   }
   return JSON.stringify({ more: out, height: document.body.scrollHeight, view: window.innerHeight + 'x' + window.innerWidth });
@@ -571,6 +572,33 @@ async function readCatalogPages(wv, tries) {
   }
   return { now, soon };
 }
+// AMC's national Now Playing page shows only its first 20 films (it never loads
+// more in the hidden page Seat Scout reads it in), so every film showing at the
+// Manhattan theaters is added from their own showtime pages: today's, or
+// tomorrow's in the evening, when today's are mostly over. Those pages are kept
+// for a search soon after, like any listing read during a search.
+async function readManhattanFilms(tries) {
+  const now = new Date();
+  const day = ymd(now.getHours() >= 17 ? new Date(now.getTime() + 86400000) : now);
+  const t = { kind: 'manhattan', url: `${THEATERS.length} theaters, ${day}`, read: 0, failed: [] };
+  tries.push(t);
+  const films = new Map();
+  await Promise.all(THEATERS.map((th) => withPage(async (wv) => {
+    const got = await getShowtimes(wv, th, day);
+    cache.showtimes[`${th.slug}|${day}`] = { ...got, at: Date.now() };
+    t.read++;
+    (got.showtimes || []).forEach((x) => {
+      if (!x.movie || !x.slug) return;
+      const f = films.get(x.slug) || { title: x.movie, slug: x.slug, runtime: (got.runtimes || {})[x.slug] || '', theaters: [] };
+      if (!f.theaters.includes(th.name)) f.theaters.push(th.name);
+      films.set(x.slug, f);
+    });
+  }).catch((e) => t.failed.push(`${th.slug}: ${String(e.message || e).slice(0, 60)}`))));
+  t.movies = films.size;
+  return [...films.values()];
+}
+// Same film on both lists: AMC's address for it, or the same words in the title.
+const sameFilm = (a, b) => (a.slug && b.slug && a.slug.replace(/-\d+$/, '') === b.slug.replace(/-\d+$/, '')) || watchNorm(a.title) === watchNorm(b.title);
 // Titles from theater listings already read this session: a fallback for "now".
 function titlesFromListings() {
   const seen = new Set();
@@ -599,6 +627,12 @@ async function refreshCatalog(force = false, skipShared = false) {
     const tries = [];
     let got = { now: [], soon: [] }, err = '';
     try { got = await withPage((wv) => readCatalogPages(wv, tries)); } catch (e) { err = String(e.message || e); }
+    if (!/bot check/.test(err)) {
+      try {
+        const mh = await readManhattanFilms(tries);
+        got = { ...got, now: (got.now || []).concat(mh.filter((m) => !(got.now || []).some((x) => sameFilm(x, m)))) };
+      } catch (e) { /* the national list is still worth keeping */ }
+    }
     const film = (x) => !/^private theat(re|er) rental|^(gift card|merch)/i.test(x.title);
     got = { now: (got.now || []).filter(film), soon: (got.soon || []).filter(film) };
     const nowList = got.now.length ? got.now : titlesFromListings();
@@ -1205,7 +1239,7 @@ screen.shouldAllowRequest = (req) => {
   if (action === 'unwatch') { unwatch(Number(idx)); return false; }
   if (action === 'watchadd') { askToAdd(); return false; }
   if (action === 'catalog') { toggleCatalog(); return false; }
-  if (action === 'catalogrefresh') { catalogStatus = 'Reading AMC’s lists… (about 30 seconds)'; state.catalog = catalogView(); draw(); updateCatalog(true, true); return false; }
+  if (action === 'catalogrefresh') { catalogStatus = 'Reading AMC’s lists and the Manhattan theaters… (about a minute)'; state.catalog = catalogView(); draw(); updateCatalog(true, true); return false; }
   if (action === 'cadd') { let t = ''; try { t = decodeURIComponent(idx || ''); } catch (e) { /* bad link */ } if (t) catalogAdd(t); return false; }
   if (action === 'ask') {
     let text = '';
