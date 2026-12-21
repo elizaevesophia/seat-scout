@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.54';
+const VERSION = '1.55';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -540,6 +540,8 @@ const SCREEN_HTML = `<!doctype html><html><head><meta charset="utf-8">
 :root{--bg:#0a0a0a;--card:#161616;--line:#2a2a2a;--text:#f5f5f5;--muted:#a3a3a3;--red:#e1252f;--redText:#ff5a60;--amber:#f0b35a}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 body{font:17px/1.45 -apple-system,system-ui,sans-serif;margin:0;background:var(--bg);color:var(--text)}
+.top{display:flex;align-items:center;gap:12px}
+#home{display:none;margin:-4px 0 2px;padding:5px 12px;border-radius:99px;border:1px solid #3a3a3a;color:var(--text);text-decoration:none;font-weight:700;font-size:15px}
 header{position:sticky;top:0;z-index:2;background:var(--bg);padding:calc(14px + env(safe-area-inset-top)) 18px 12px;border-bottom:1px solid var(--line)}
 .brand{font-weight:900;font-size:15px;letter-spacing:.14em;text-transform:uppercase;display:flex;align-items:center;gap:8px}
 .brand i{width:10px;height:10px;background:var(--red);border-radius:2px;transform:rotate(45deg)}
@@ -609,7 +611,7 @@ form{position:fixed;left:0;right:0;bottom:0;display:flex;gap:8px;padding:10px 12
 form input{flex:1;font:17px -apple-system,system-ui,sans-serif;padding:12px 14px;border-radius:12px;border:1px solid #3a3a3a;background:#141414;color:var(--text);min-width:0}
 form input:focus{outline:none;border-color:var(--red)}
 form button{font:700 16px -apple-system,system-ui,sans-serif;padding:0 18px;border:0;border-radius:12px;background:var(--red);color:#fff}
-</style></head><body><header><div class="brand"><i></i>Seat Scout</div><div id="sub"></div><div id="bar"></div></header><main id="m"></main>
+</style></head><body><header><div class="top"><a id="home" href="seatscout://home">‹ Home</a><div class="brand"><i></i>Seat Scout</div></div><div id="sub"></div><div id="bar"></div></header><main id="m"></main>
 <form id="f"><input id="q" autocomplete="off" enterkeyhint="send" placeholder="What do you want to see?"><button>Send</button></form>
 <script>
 document.getElementById('f').addEventListener('submit',function(e){
@@ -625,6 +627,7 @@ function pips(g){var p=el('span','pips');for(var i=0;i<3;i++)p.appendChild(el('i
 function label(m,t){m.appendChild(el('div','label',t));}
 function render(s){
   document.getElementById('sub').textContent=s.sub||'';
+  document.getElementById('home').style.display=s.back?'block':'none';
   var m=document.getElementById('m');m.innerHTML='';
   document.body.className=!s.done&&(s.you||(s.log&&s.log.length))?'working':'done';
   document.getElementById('q').placeholder=s.placeholder||'Reply, e.g. “what about Saturday?”';
@@ -759,6 +762,8 @@ const screen = new WebView();
 let picks = []; // showtime data behind each option
 
 async function draw() {
+  // Every screen but the home screen (the only one with the to-watch list) gets ‹ Home.
+  state.back = state.watch == null;
   saveSession();
   try { await screen.evaluateJavaScript(`render(${JSON.stringify(state)})`); } catch (e) { /* screen closed */ }
 }
@@ -933,6 +938,7 @@ screen.shouldAllowRequest = (req) => {
   }
   if (action === 'reload') { search('Reload tapped'); return false; }
   if (action === 'reset') { startOver(); return false; }
+  if (action === 'home') { goHome(); return false; }
   if (action === 'sendshare') { sendShare(); return false; }
   if (action === 'sharecancel') { state.shareSel = []; draw(); return false; }
   if (action === 'watchtoggle') { toggleWatchCurrent(); return false; }
@@ -1080,6 +1086,7 @@ async function handleMessage(text, forceAdd = false) {
   state.sub = 'Reading that…';
   if (onWelcome) Object.assign(state, { you: text, log: ['Reading that…'], note: '' });
   await draw();
+  const epoch = navEpoch;
   let r = null;
   try { r = await routeMessage(text, forceAdd); } catch (e) {
     report.routeError = String(e);
@@ -1090,6 +1097,7 @@ async function handleMessage(text, forceAdd = false) {
   }
   // The Add box always means add, whatever the reading.
   if (forceAdd && (!r || r.intent !== 'add' || !(r.movies || []).length)) r = { intent: 'add', movies: (r && r.movies && r.movies.length) ? r.movies : splitTitles(text, catalogTitles()), reply: '' };
+  if (epoch !== navEpoch) return; // ‹ Home was tapped meanwhile
   report.route = r;
   state.sub = '';
   if (!r || r.intent === 'search' || (/^(add|remove)$/.test(r.intent) && !(r.movies || []).length)) {
@@ -1981,6 +1989,15 @@ function showWelcome() {
 }
 // A new topic: forget the conversation, keep listings and seat maps read
 // recently (they still save time).
+// ‹ Home: cancel whatever is running (a search, reading a message, setup) and
+// go back to the home screen. Work in flight finishes quietly and is ignored.
+let navEpoch = 0;
+async function goHome() {
+  navEpoch++;
+  setup = null;
+  state.sub = '';
+  await startOver();
+}
 async function startOver() {
   attempt++; // stop anything still running
   convo.length = 0;
