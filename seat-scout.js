@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.72';
+const VERSION = '1.73';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -2401,7 +2401,7 @@ function showWelcome() {
     headline: 'What do you want to see?',
     note: 'Add who and when if it matters, e.g. “Wicked with 2 friends this weekend”. Rough titles are fine.',
     placeholder: 'Movie, who, when…', debug: false, options: [], checked: [], alternatives: [], ranked: [], readBack: [],
-    examples: ['Dune in 70mm, best seats, I’m flexible', 'Wicked with 2 friends Saturday night', 'Something in IMAX after work this week'],
+    examples: ['Dune in 70mm, best seats, I’m flexible'],
     past: [], you: '', log: [], sub: '', done: false, reload: false, startOver: false,
     watch: watchView(), catalog: catalogView(), watchMovie: '', watchOn: false,
   });
