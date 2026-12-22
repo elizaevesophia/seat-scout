@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.76';
+const VERSION = '1.77';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -825,9 +825,12 @@ function soonDetails(title) {
 // "PENDULUM Special Q&A with…" or "Avengers: Doomsday RealD 3D Fan Event" is
 // a special showing of a film already listed: shown once, as the film.
 const EVENT_WORDS = /\b(q ?& ?a|q and a|fan event|special|screening|premiere|early access|sneak|preview|marathon|double feature|3d|imax|dolby|70 ?mm|with (writer|director|cast)|live)\b/i;
+// Mystery screenings (the film isn't announced): nothing to decide on, so not listed.
+// A real film can have "Unseen" in its name, so only AMC's series names count.
+const MYSTERY = /\b(scream unseen|amc unseen|mystery (movie|screening|film)|secret (screening|movie)|surprise screening)\b/i;
 function withoutEventCopies(list) {
   const names = list.map((x) => watchNorm(x.title));
-  return list.filter((x, i) => !names.some((n, j) => j !== i && n && names[i] !== n && names[i].startsWith(`${n} `) && EVENT_WORDS.test(x.title.slice(n.length))));
+  return list.filter((x, i) => !MYSTERY.test(x.title) && !names.some((n, j) => j !== i && n && names[i] !== n && names[i].startsWith(`${n} `) && EVENT_WORDS.test(x.title.slice(n.length))));
 }
 function catalogView() {
   const c = loadCatalog();
