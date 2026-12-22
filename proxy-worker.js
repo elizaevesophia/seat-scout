@@ -59,9 +59,9 @@ const INFO_FRESH_MS = 20 * 3600000;  // the daily lookup skips a run if one ran 
 const INFO_RETRY_MS = 6 * 3600000;   // and waits this long after a failed one
 const INFO_SEARCHES = 6;
 const SCORE_SEARCHES = 8;     // second pass, for scores the first one left blank
-const FILL_SEARCHES = 6;      // third pass, per batch: synopses of coming films and genres the first left blank
-const FILL_BATCH = 10;        // coming films per call: more and Claude skips synopses
-const FILL_BATCHES = 3;       // calls at most, run together
+const FILL_SEARCHES = 5;      // third pass, per call: synopses of coming films and genres the first left blank
+const FILL_BATCH = 5;         // films per call: with more, Claude answers from memory and leaves new films blank
+const FILL_BATCHES = 8;       // calls at most, run together
 const INFO_VERSION = 3;      // 2: each film's language; 3: details of coming films. An older copy is looked up again
 const INFO_KEEP_MS = 60 * 86400000;  // forget a film's facts after 60 days
 
@@ -140,7 +140,7 @@ function scoresPrompt(titles, today) {
   return `Today is ${today}.\n\nFind the current Rotten Tomatoes Tomatometer score of each of these films, playing in US theaters now. Search Rotten Tomatoes for each one (several films can share a search). Use null only if Rotten Tomatoes really has no Tomatometer for it yet (too few reviews, or a re-release/event without its own page): never estimate.\n\n${titles.map((t) => `- ${t}`).join('\n')}\n\nReply with only this JSON, no other text:\n{"movies":[{"title":"","rt":null}]}`;
 }
 function fillPrompt(soon, now, today) {
-  return `Today is ${today}.\n\nFill in what's missing about these films. Answer from what you already know where you're sure; search for the rest (several films can share a search).${soon.length ? `\n\nNot yet open (or just opening) in US theaters. The main thing, for every one of these films: a "premise", one plain sentence of at most 15 words saying what it's about (from its logline or trailer). Also, only if notable: "studio" (a label that tells you something, like A24, Neon, Pixar, Blumhouse; never a general distributor), "director" (one many moviegoers know by name), "stars" (at most two leads many moviegoers know), "basis" (e.g. "Sequel to …", "Based on the bestselling novel"), "buzz" (real festival or award attention). Leave those empty when unsure.\n${soon.map((t) => `- ${t}`).join('\n')}` : ''}${now.length ? `\n\nPlaying now: for each, its main genres (one or two, e.g. "Drama, thriller") and original language.\n${now.map((t) => `- ${t}`).join('\n')}` : ''}\n\nNever guess: leave a field empty if you can't find it.\n\nReply with only this JSON, no other text:\n{"movies":[{"title":"","genre":"","lang":"","premise":"","studio":"","director":"","stars":[],"basis":"","buzz":""}]}`;
+  return `Today is ${today}.\n\nFill in what's missing about these films. They are new or very recent, so your own knowledge is likely missing or out of date: search the web for each one (one search can cover two films), then answer from what you found.${soon.length ? `\n\nNot yet open (or just opening) in US theaters. The main thing, for every one of these films: a "premise", one plain sentence of at most 15 words saying what it's about (from its logline or trailer). Also, only if notable: "studio" (a label that tells you something, like A24, Neon, Pixar, Blumhouse; never a general distributor), "director" (one many moviegoers know by name), "stars" (at most two leads many moviegoers know), "basis" (e.g. "Sequel to …", "Based on the bestselling novel"), "buzz" (real festival or award attention). Leave those empty when unsure.\n${soon.map((t) => `- ${t}`).join('\n')}` : ''}${now.length ? `\n\nPlaying now: for each, its main genres (one or two, e.g. "Drama, thriller") and original language.\n${now.map((t) => `- ${t}`).join('\n')}` : ''}\n\nNever guess: leave a field empty if you can't find it.\n\nReply with only this JSON, no other text:\n{"movies":[{"title":"","genre":"","lang":"","premise":"","studio":"","director":"","stars":[],"basis":"","buzz":""}]}`;
 }
 // "Behemoth!" and "Behemoth" are the same film: punctuation and case don't count.
 const sameTitle = (a, b) => { const n = (x) => String(x).toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, ''); return !!n(a) && n(a) === n(b); };
@@ -166,19 +166,21 @@ function gaps(info, cat) {
   const has = (t, k) => { const m = (info.movies || {})[t]; return !!(m && m[k]); };
   const nowT = [...new Set((cat.now || []).map((x) => x.title))];
   const soonT = [...new Set([...(cat.soon || []).map((x) => x.title), ...(info.soon || []).map((x) => x.title)])].filter((t) => !nowT.includes(t));
-  return { soon: soonT.filter((t) => !has(t, 'premise')).slice(0, FILL_BATCH * FILL_BATCHES), now: nowT.filter((t) => !has(t, 'genre')).slice(0, 15) };
+  return { soon: soonT.filter((t) => !has(t, 'premise')).slice(0, 30), now: nowT.filter((t) => !has(t, 'genre')).slice(0, 7) };
 }
 async function runFill(env, info, cat, now) {
   const g = gaps(info, cat);
   if (!g.soon.length && !g.now.length) return false;
   g.soon.concat(g.now).forEach((t) => { if (!info.movies[t]) info.movies[t] = { genre: '', lang: '', rt: null, at: now }; });
   info.fillTry = now;
+  // Coming films and playing ones in separate small calls, all at once.
   const batches = [];
-  for (let i = 0; i < g.soon.length; i += FILL_BATCH) batches.push(g.soon.slice(i, i + FILL_BATCH));
-  if (!batches.length) batches.push([]);
+  for (let i = 0; i < g.soon.length; i += FILL_BATCH) batches.push({ soon: g.soon.slice(i, i + FILL_BATCH), now: [] });
+  for (let i = 0; i < g.now.length; i += FILL_BATCH + 2) batches.push({ soon: [], now: g.now.slice(i, i + FILL_BATCH + 2) });
+  batches.splice(FILL_BATCHES);
   const today = ymdUTC(new Date(now));
   const metas = batches.map(() => ({}));
-  const replies = await Promise.allSettled(batches.map((b, i) => askSearch(env, fillPrompt(b, i === 0 ? g.now : [], today), FILL_SEARCHES, metas[i])));
+  const replies = await Promise.allSettled(batches.map((b, i) => askSearch(env, fillPrompt(b.soon, b.now, today), FILL_SEARCHES, metas[i])));
   info.fillFound = 0;
   const errors = [];
   replies.forEach((r, i) => {
@@ -186,7 +188,7 @@ async function runFill(env, info, cat, now) {
     metas[i].sample = line(r.value.slice(0, 400), 400);
     try { const n = mergeFill(info, r.value, now); info.fillFound += n; metas[i].filled = n; } catch (e) { errors.push(String(e.message || e).slice(0, 80)); metas[i].sample = line(r.value.slice(-300), 300); }
   });
-  info.fillRuns = metas.map((m, i) => ({ asked: batches[i].length + (i === 0 ? g.now.length : 0), ...m }));
+  info.fillRuns = metas.map((m, i) => ({ asked: batches[i].soon.length + batches[i].now.length, ...m }));
   info.fillAsked = g.soon.length + g.now.length;
   if (errors.length) info.fillError = errors.join('; ').slice(0, 160); else delete info.fillError;
   return true;
