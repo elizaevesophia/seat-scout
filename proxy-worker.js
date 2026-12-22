@@ -59,8 +59,9 @@ const INFO_FRESH_MS = 20 * 3600000;  // the daily lookup skips a run if one ran 
 const INFO_RETRY_MS = 6 * 3600000;   // and waits this long after a failed one
 const INFO_SEARCHES = 6;
 const SCORE_SEARCHES = 8;     // second pass, for scores the first one left blank
-const FILL_SEARCHES = 6;      // third pass: synopses of coming films and genres the first left blank
-const FILL_MAX = 30;          // titles per gap-filling pass
+const FILL_SEARCHES = 6;      // third pass, per batch: synopses of coming films and genres the first left blank
+const FILL_BATCH = 10;        // coming films per call: more and Claude skips synopses
+const FILL_BATCHES = 3;       // calls at most, run together
 const INFO_VERSION = 3;      // 2: each film's language; 3: details of coming films. An older copy is looked up again
 const INFO_KEEP_MS = 60 * 86400000;  // forget a film's facts after 60 days
 
@@ -139,15 +140,17 @@ function scoresPrompt(titles, today) {
   return `Today is ${today}.\n\nFind the current Rotten Tomatoes Tomatometer score of each of these films, playing in US theaters now. Search Rotten Tomatoes for each one (several films can share a search). Use null only if Rotten Tomatoes really has no Tomatometer for it yet (too few reviews, or a re-release/event without its own page): never estimate.\n\n${titles.map((t) => `- ${t}`).join('\n')}\n\nReply with only this JSON, no other text:\n{"movies":[{"title":"","rt":null}]}`;
 }
 function fillPrompt(soon, now, today) {
-  return `Today is ${today}.\n\nFill in what's missing about these films. Search for them (several films can share a search).${soon.length ? `\n\nNot yet open (or just opening) in US theaters: for each, a "premise": one plain sentence of at most 15 words saying what it's about. Always give it when you can find it. Also, only if notable: "studio" (a label that tells you something, like A24, Neon, Pixar, Blumhouse; never a general distributor), "director" (one many moviegoers know by name), "stars" (at most two leads many moviegoers know), "basis" (e.g. "Sequel to …", "Based on the bestselling novel"), "buzz" (real festival or award attention). Leave those empty when unsure.\n${soon.map((t) => `- ${t}`).join('\n')}` : ''}${now.length ? `\n\nPlaying now: for each, its main genres (one or two, e.g. "Drama, thriller") and original language.\n${now.map((t) => `- ${t}`).join('\n')}` : ''}\n\nNever guess: leave a field empty if you can't find it.\n\nReply with only this JSON, no other text:\n{"movies":[{"title":"","genre":"","lang":"","premise":"","studio":"","director":"","stars":[],"basis":"","buzz":""}]}`;
+  return `Today is ${today}.\n\nFill in what's missing about these films. Answer from what you already know where you're sure; search for the rest (several films can share a search).${soon.length ? `\n\nNot yet open (or just opening) in US theaters. The main thing, for every one of these films: a "premise", one plain sentence of at most 15 words saying what it's about (from its logline or trailer). Also, only if notable: "studio" (a label that tells you something, like A24, Neon, Pixar, Blumhouse; never a general distributor), "director" (one many moviegoers know by name), "stars" (at most two leads many moviegoers know), "basis" (e.g. "Sequel to …", "Based on the bestselling novel"), "buzz" (real festival or award attention). Leave those empty when unsure.\n${soon.map((t) => `- ${t}`).join('\n')}` : ''}${now.length ? `\n\nPlaying now: for each, its main genres (one or two, e.g. "Drama, thriller") and original language.\n${now.map((t) => `- ${t}`).join('\n')}` : ''}\n\nNever guess: leave a field empty if you can't find it.\n\nReply with only this JSON, no other text:\n{"movies":[{"title":"","genre":"","lang":"","premise":"","studio":"","director":"","stars":[],"basis":"","buzz":""}]}`;
 }
+// "Behemoth!" and "Behemoth" are the same film: punctuation and case don't count.
+const sameTitle = (a, b) => { const n = (x) => String(x).toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, ''); return !!n(a) && n(a) === n(b); };
 // Merges a gap-filling reply: fills blanks, never overwrites what's known.
 function mergeFill(info, text, now) {
   const j = extractJson(text);
   let found = 0;
   (j.movies || []).forEach((m) => {
     if (!m || typeof m.title !== 'string') return;
-    const t = Object.keys(info.movies).find((k) => k.toLowerCase() === line(m.title, 150).toLowerCase());
+    const t = Object.keys(info.movies).find((k) => sameTitle(k, m.title));
     if (!t) return; // only films asked about
     const old = info.movies[t], d = details(m);
     const add = { genre: line(m.genre, 40), lang: line(m.lang, 30), ...d };
@@ -163,14 +166,26 @@ function gaps(info, cat) {
   const has = (t, k) => { const m = (info.movies || {})[t]; return !!(m && m[k]); };
   const nowT = [...new Set((cat.now || []).map((x) => x.title))];
   const soonT = [...new Set([...(cat.soon || []).map((x) => x.title), ...(info.soon || []).map((x) => x.title)])].filter((t) => !nowT.includes(t));
-  return { soon: soonT.filter((t) => !has(t, 'premise')).slice(0, FILL_MAX), now: nowT.filter((t) => !has(t, 'genre')).slice(0, Math.max(0, FILL_MAX - 20)) };
+  return { soon: soonT.filter((t) => !has(t, 'premise')).slice(0, FILL_BATCH * FILL_BATCHES), now: nowT.filter((t) => !has(t, 'genre')).slice(0, 15) };
 }
 async function runFill(env, info, cat, now) {
   const g = gaps(info, cat);
   if (!g.soon.length && !g.now.length) return false;
   g.soon.concat(g.now).forEach((t) => { if (!info.movies[t]) info.movies[t] = { genre: '', lang: '', rt: null, at: now }; });
   info.fillTry = now;
-  try { info.fillFound = mergeFill(info, await askSearch(env, fillPrompt(g.soon, g.now, ymdUTC(new Date(now))), FILL_SEARCHES), now); delete info.fillError; } catch (e) { info.fillError = String(e.message || e).slice(0, 120); }
+  const batches = [];
+  for (let i = 0; i < g.soon.length; i += FILL_BATCH) batches.push(g.soon.slice(i, i + FILL_BATCH));
+  if (!batches.length) batches.push([]);
+  const today = ymdUTC(new Date(now));
+  const replies = await Promise.allSettled(batches.map((b, i) => askSearch(env, fillPrompt(b, i === 0 ? g.now : [], today), FILL_SEARCHES)));
+  info.fillFound = 0;
+  const errors = [];
+  replies.forEach((r) => {
+    if (r.status !== 'fulfilled') { errors.push(String(r.reason && r.reason.message || r.reason).slice(0, 80)); return; }
+    try { info.fillFound += mergeFill(info, r.value, now); } catch (e) { errors.push(String(e.message || e).slice(0, 80)); }
+  });
+  info.fillAsked = g.soon.length + g.now.length;
+  if (errors.length) info.fillError = errors.join('; ').slice(0, 160); else delete info.fillError;
   return true;
 }
 // What makes a coming film worth a look: kept only when Claude gave it.
@@ -245,7 +260,7 @@ async function askSearch(env, content, maxUses) {
 }
 
 // The daily lookup: genres, languages and scores, then a second pass for scores still blank.
-async function runInfo(env, force = false) {
+async function runInfo(env, force = false, refill = false) {
   const prev = (await env.SEATSCOUT.get('shared:info', 'json')) || null;
   const now = Date.now();
   const cat = (await env.SEATSCOUT.get('shared:catalog', 'json')) || { now: [], soon: [] };
@@ -256,7 +271,7 @@ async function runInfo(env, force = false) {
   const fresh = sameKind && now - (prev.at || 0) < INFO_FRESH_MS && !missing.length;
   if (!force && prev && (fresh || now - (prev.lastTry || 0) < INFO_RETRY_MS)) {
     // Between daily lookups: fill gaps (synopses, genres) at most every 6 hours.
-    if (sameKind && now - (prev.fillTry || 0) >= INFO_RETRY_MS) {
+    if (sameKind && (refill || now - (prev.fillTry || 0) >= INFO_RETRY_MS)) {
       const info = { ...prev, movies: { ...prev.movies } };
       if (await runFill(env, info, cat, now)) { if (info.fillFound) info.rev = now; await env.SEATSCOUT.put('shared:info', JSON.stringify(info)); return info; }
     }
@@ -318,7 +333,7 @@ async function shared(request, env, path) {
     return json({ ok: true, at: saved.at, now: c.now.length, soon: c.soon.length });
   }
   // The owner's phone asks for the daily lookup when the Cron Trigger hasn't run.
-  try { return json({ info: await runInfo(env) }); } catch (e) { return err(502, 'api_error', String(e.message || e).slice(0, 200)); }
+  try { return json({ info: await runInfo(env, false, request.headers.get('x-seat-scout-refill') === 'yes') }); } catch (e) { return err(502, 'api_error', String(e.message || e).slice(0, 200)); }
 }
 
 export default {
