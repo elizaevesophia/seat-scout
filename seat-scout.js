@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.68';
+const VERSION = '1.69';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -318,8 +318,11 @@ function watchNoteListings(list, movies, day, theater, now = Date.now()) {
 function watchLine(w, now = Date.now(), cat = null) {
   if (w.booked) return `On your calendar ${w.booked}`;
   if (w.playing && now - w.playing.at < 14 * 86400000) {
+    // Where AMC lists it (from a search's listings), not something you watched.
     const [, mo, d] = w.playing.day.split('-').map(Number);
-    return `Playing: seen ${mo}/${d} at ${w.playing.theater.replace(/^AMC /, '')}`;
+    const where = w.playing.theater.replace(/^AMC /, '');
+    const t = new Date(now), todayYmd = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
+    return w.playing.day > todayYmd ? `Showing from ${mo}/${d} · e.g. ${where}` : `In theaters · e.g. ${where}`;
   }
   if (cat && cat.now) return 'In theaters · tap to find seats';
   if (cat && cat.release) return `Coming soon · ${releaseLabel(cat.release)}`;

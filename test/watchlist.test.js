@@ -48,7 +48,9 @@ test('listings mark saved movies as playing, soonest day kept', () => {
   assert.strictEqual(later, l, 'a later day does not replace a sooner one');
   const sooner = W.watchNoteListings(l, ['Dune: Part Three'], '2026-12-21', 'AMC Village 7', now);
   assert.strictEqual(sooner[0].playing.day, '2026-12-21');
-  assert.strictEqual(W.watchLine(sooner[0], now), 'Playing: seen 12/21 at Village 7');
+  // Where AMC lists it, never worded as if you'd watched it.
+  assert.strictEqual(W.watchLine(sooner[0], now), 'Showing from 12/21 · e.g. Village 7');
+  assert.strictEqual(W.watchLine(sooner[0], now + 86400000), 'In theaters · e.g. Village 7', 'from that day on');
   assert.strictEqual(W.watchLine({ title: 'x' }, now), 'Tap to find seats');
   assert.strictEqual(W.watchLine({ title: 'x', booked: '12/26' }, now), 'On your calendar 12/26');
 });
