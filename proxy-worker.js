@@ -177,13 +177,16 @@ async function runFill(env, info, cat, now) {
   for (let i = 0; i < g.soon.length; i += FILL_BATCH) batches.push(g.soon.slice(i, i + FILL_BATCH));
   if (!batches.length) batches.push([]);
   const today = ymdUTC(new Date(now));
-  const replies = await Promise.allSettled(batches.map((b, i) => askSearch(env, fillPrompt(b, i === 0 ? g.now : [], today), FILL_SEARCHES)));
+  const metas = batches.map(() => ({}));
+  const replies = await Promise.allSettled(batches.map((b, i) => askSearch(env, fillPrompt(b, i === 0 ? g.now : [], today), FILL_SEARCHES, metas[i])));
   info.fillFound = 0;
   const errors = [];
-  replies.forEach((r) => {
+  replies.forEach((r, i) => {
     if (r.status !== 'fulfilled') { errors.push(String(r.reason && r.reason.message || r.reason).slice(0, 80)); return; }
-    try { info.fillFound += mergeFill(info, r.value, now); } catch (e) { errors.push(String(e.message || e).slice(0, 80)); }
+    metas[i].sample = line(r.value.slice(0, 400), 400);
+    try { const n = mergeFill(info, r.value, now); info.fillFound += n; metas[i].filled = n; } catch (e) { errors.push(String(e.message || e).slice(0, 80)); metas[i].sample = line(r.value.slice(-300), 300); }
   });
+  info.fillRuns = metas.map((m, i) => ({ asked: batches[i].length + (i === 0 ? g.now.length : 0), ...m }));
   info.fillAsked = g.soon.length + g.now.length;
   if (errors.length) info.fillError = errors.join('; ').slice(0, 160); else delete info.fillError;
   return true;
@@ -231,10 +234,11 @@ function mergeScores(info, text, now) {
 }
 
 // One Claude call with web search, sent again if it pauses. Costs go to usage:shared:<month>.
-async function askSearch(env, content, maxUses) {
+async function askSearch(env, content, maxUses, meta = {}) {
   const messages = [{ role: 'user', content }];
-  let container = null, res = null, cost = 0;
+  let container = null, res = null, cost = 0, searches = 0, turns = 0;
   for (let turn = 0; turn < 4; turn++) {
+    turns++;
     const r = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
       headers: { 'x-api-key': env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01', 'anthropic-beta': 'server-side-fallback-2026-07-01', 'content-type': 'application/json' },
@@ -247,6 +251,7 @@ async function askSearch(env, content, maxUses) {
       const [pin, pout] = PRICES.standard;
       cost += (res.usage.input_tokens * pin + res.usage.output_tokens * pout) / 1e6
         + ((res.usage.server_tool_use && res.usage.server_tool_use.web_search_requests) || 0) * SEARCH_USD;
+      searches += (res.usage.server_tool_use && res.usage.server_tool_use.web_search_requests) || 0;
     }
     if (res.type === 'error' || res.stop_reason !== 'pause_turn') break;
     if (res.container && res.container.id) container = res.container.id;
@@ -256,7 +261,9 @@ async function askSearch(env, content, maxUses) {
   const u = (await env.SEATSCOUT.get(usageKey, 'json')) || { calls: 0, usd: 0 };
   await env.SEATSCOUT.put(usageKey, JSON.stringify({ calls: u.calls + 1, usd: round(u.usd + cost) }));
   if (!res || res.type === 'error') throw new Error(`Claude: ${(res && res.error && res.error.message) || 'no reply'}`);
-  return (res.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
+  const text = (res.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
+  Object.assign(meta, { stop: res.stop_reason, turns, searches, usd: round(cost), chars: text.length });
+  return text;
 }
 
 // The daily lookup: genres, languages and scores, then a second pass for scores still blank.
