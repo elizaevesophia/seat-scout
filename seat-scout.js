@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.70';
+const VERSION = '1.72';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -810,6 +810,8 @@ function soonList() {
 // Coming films: who and what is behind it (only what's notable), and a one-line premise.
 function soonDetails(title) {
   const i = infoFor(title) || {};
+  // Claude's one-line pitch, written with judgment about what's worth knowing.
+  if (i.pitch) return { who: '', premise: i.pitch };
   const who = [i.studio, i.director ? `Dir. ${i.director}` : '', (i.stars || []).join(', '), i.basis, i.buzz].filter(Boolean).join(' · ');
   return { who, premise: i.premise || '' };
 }
@@ -824,10 +826,15 @@ function catalogView() {
   const c = loadCatalog();
   const list = loadWatch();
   const on = (t) => watchFind(list, t) >= 0;
-  // Coming soon shows just the opening date: there's no score before a film opens.
-  const row = (x, playing) => ({ t: x.title, on: on(x.title), playing, ...(playing ? {} : soonDetails(x.title)),
-    sub: (playing ? [String(x.runtime || '').toLowerCase(), infoLine(x.title)]
-      : [releaseLabel(x.release) || (x.releaseText ? `opens ${x.releaseText}` : ''), x.onSale ? 'tickets on sale' : '']).concat(on(x.title) ? ['on your list'] : []).filter(Boolean).join(' · ') });
+  // Each fact once: coming films sit under their opening date (a heading, not
+  // repeated on every row); the ✓ already says it's on your list.
+  const dateHead = (x) => {
+    if (!x.release) return x.releaseText ? `Opens ${x.releaseText}` : 'Date to come';
+    const d = new Date(`${x.release}T12:00:00`);
+    return `${d.toLocaleDateString('en-US', { weekday: 'short' })} ${d.getMonth() + 1}/${d.getDate()}`;
+  };
+  const row = (x, playing) => ({ t: x.title, on: on(x.title), playing, ...(playing ? {} : { ...soonDetails(x.title), grp: dateHead(x) }),
+    sub: playing ? [String(x.runtime || '').toLowerCase(), infoLine(x.title)].filter(Boolean).join(' · ') : '' });
   const nowRows = c ? withoutEventCopies(c.now || []).map((x) => row(x, true)) : [];
   const soonRows = withoutEventCopies(soonList()).map((x) => row(x, false));
   const ago = c && c.at ? (Date.now() - c.at < 3600000 ? 'just now' : `${Math.round((Date.now() - c.at) / 3600000)}h ago`) : '';
@@ -919,6 +926,7 @@ a.btn.sel{border-color:var(--red);color:var(--redText)}
 .box ul{margin:0;padding-left:18px;color:var(--muted);font-size:15px}.box li{margin:3px 0}
 .rk a,.rk div.x{display:flex;align-items:center;gap:12px;padding:11px 2px;border-bottom:1px solid var(--line);color:inherit;text-decoration:none}
 .rk .s.who{color:#d4d4d4}.rk .s.pr{font-style:italic}
+.rk .grp{font-weight:800;font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:var(--redText);padding:14px 0 2px}
 .rk .w{flex:1;min-width:0}.rk .t{font-weight:700;font-size:15px}.rk .s{color:var(--muted);font-size:14px;margin-top:1px}
 .rk .go{color:var(--muted);font-size:20px;line-height:1}
 .rk .pips{flex:none;width:48px}
@@ -1054,11 +1062,12 @@ function render(s){
     if(cg.open){
       if(cg.status)m.appendChild(el('div','note',cg.status));
       m.appendChild(btn('dbg blk','↻ Read AMC again','seatscout://catalogrefresh'));
-      [['Now playing · tap for seats',cg.now],['Coming soon · tap + to save',cg.soon]].forEach(function(sec){
+      [['Now playing',cg.now],['Coming soon',cg.soon]].forEach(function(sec){
         if(!sec[1]||!sec[1].length)return;
         label(m,sec[0]);
-        var cl=el('div','rk wl');
+        var cl=el('div','rk wl'),grp=null;
         sec[1].forEach(function(x){
+          if(x.grp&&x.grp!==grp){grp=x.grp;cl.appendChild(el('div','grp',grp));}
           var row=el('div','x'),go=btn('',null,x.playing?'seatscout://ask/'+encodeURIComponent(x.t):'seatscout://cadd/'+encodeURIComponent(x.t));
           go.style.cssText='flex:1;min-width:0;border:0;padding:0';
           var t=el('div','w');t.appendChild(el('div','t',x.t));if(x.sub)t.appendChild(el('div','s',x.sub));if(x.who)t.appendChild(el('div','s who',x.who));if(x.premise)t.appendChild(el('div','s pr',x.premise));go.appendChild(t);
