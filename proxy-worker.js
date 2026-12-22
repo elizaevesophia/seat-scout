@@ -62,6 +62,10 @@ const SCORE_SEARCHES = 8;     // second pass, for scores the first one left blan
 const FILL_SEARCHES = 5;      // third pass, per call: synopses of coming films and genres the first left blank
 const FILL_BATCH = 5;         // films per call: with more, Claude answers from memory and leaves new films blank
 const FILL_BATCHES = 8;       // calls at most, run together
+// Each film is looked for at most 3 times: now, 3 days later, then 10 days
+// after that (more gets published as it nears opening). Then never again, so
+// an obscure film can't run up a bill.
+const FILL_WAITS_D = [0, 3, 10];
 const INFO_VERSION = 3;      // 2: each film's language; 3: details of coming films. An older copy is looked up again
 const INFO_KEEP_MS = 60 * 86400000;  // forget a film's facts after 60 days
 
@@ -162,16 +166,24 @@ function mergeFill(info, text, now) {
   return found;
 }
 // Titles with gaps: coming films without a synopsis, playing films without a genre.
-function gaps(info, cat) {
+function gaps(info, cat, now = Date.now()) {
   const has = (t, k) => { const m = (info.movies || {})[t]; return !!(m && m[k]); };
+  const due = (t) => {
+    const m = (info.movies || {})[t] || {}, n = m.fillTries || 0;
+    return n < FILL_WAITS_D.length && now - (m.fillAt || 0) >= FILL_WAITS_D[n] * 86400000;
+  };
   const nowT = [...new Set((cat.now || []).map((x) => x.title))];
   const soonT = [...new Set([...(cat.soon || []).map((x) => x.title), ...(info.soon || []).map((x) => x.title)])].filter((t) => !nowT.includes(t));
-  return { soon: soonT.filter((t) => !has(t, 'premise')).slice(0, 30), now: nowT.filter((t) => !has(t, 'genre')).slice(0, 7) };
+  return { soon: soonT.filter((t) => !has(t, 'premise') && due(t)).slice(0, 30), now: nowT.filter((t) => !has(t, 'genre') && due(t)).slice(0, 7) };
 }
 async function runFill(env, info, cat, now) {
-  const g = gaps(info, cat);
+  const g = gaps(info, cat, now);
   if (!g.soon.length && !g.now.length) return false;
-  g.soon.concat(g.now).forEach((t) => { if (!info.movies[t]) info.movies[t] = { genre: '', lang: '', rt: null, at: now }; });
+  // Counted before asking, so a failed call counts as a try too.
+  g.soon.concat(g.now).forEach((t) => {
+    const m = info.movies[t] || { genre: '', lang: '', rt: null, at: now };
+    info.movies[t] = { ...m, fillTries: (m.fillTries || 0) + 1, fillAt: now };
+  });
   info.fillTry = now;
   // Coming films and playing ones in separate small calls, all at once.
   const batches = [];
@@ -214,7 +226,8 @@ function parseInfo(text, prev, now) {
     if (!m || typeof m.title !== 'string' || !m.title.trim()) return;
     const t = line(m.title, 150), old = movies[t] || {};
     movies[t] = { genre: line(m.genre || old.genre, 40), lang: line(m.lang || old.lang, 30),
-      rt: Number.isFinite(m.rt) ? m.rt : (Number.isFinite(old.rt) ? old.rt : null), at: now, ...details(old), ...details(m) };
+      rt: Number.isFinite(m.rt) ? m.rt : (Number.isFinite(old.rt) ? old.rt : null), at: now, ...details(old), ...details(m),
+      ...(old.fillTries ? { fillTries: old.fillTries, fillAt: old.fillAt } : {}) }; // the daily lookup keeps the try count
   };
   (j.movies || []).forEach(put);
   (j.comingSoon || []).forEach(put);

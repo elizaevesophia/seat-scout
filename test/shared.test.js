@@ -255,3 +255,19 @@ test('many coming films are filled in batches; titles match without punctuation;
   await worker.fetch(new Request('https://w.example/shared/info', { method: 'POST', headers: { 'x-seat-scout-refill': 'yes', 'cf-connecting-ip': '5.6.7.8' } }), e);
   assert.strictEqual(prompts.length, n);
 });
+
+test('each film is looked for at most 3 times, spaced out, then never again', () => {
+  const { gaps, parseInfo } = new Function('fetch', `${src}\nreturn { gaps, parseInfo };`)();
+  const day = 86400000, t0 = Date.UTC(2026, 11, 22);
+  const cat = { now: [], soon: [{ title: 'Obscure' }] };
+  const info = (tries, ago) => ({ movies: { Obscure: { genre: '', rt: null, at: t0, ...(tries ? { fillTries: tries, fillAt: t0 - ago * day } : {}) } }, soon: [] });
+  assert.deepStrictEqual(gaps(info(0, 0), cat, t0).soon, ['Obscure'], 'first try at once');
+  assert.deepStrictEqual(gaps(info(1, 2), cat, t0).soon, [], 'second waits 3 days');
+  assert.deepStrictEqual(gaps(info(1, 3), cat, t0).soon, ['Obscure']);
+  assert.deepStrictEqual(gaps(info(2, 9), cat, t0).soon, [], 'third waits 10 more');
+  assert.deepStrictEqual(gaps(info(2, 10), cat, t0).soon, ['Obscure']);
+  assert.deepStrictEqual(gaps(info(3, 400), cat, t0).soon, [], 'never a fourth');
+  // The daily lookup keeps the count.
+  const out = parseInfo('{"movies":[{"title":"Obscure","genre":"Drama","rt":null}],"comingSoon":[]}', info(2, 1), t0);
+  assert.strictEqual(out.movies.Obscure.fillTries, 2);
+});
