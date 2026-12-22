@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.73';
+const VERSION = '1.74';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -2396,17 +2396,38 @@ async function setupAnswer(text) {
 // Earlier turns go to Claude with each new message, so "what about Saturday?"
 // keeps the movie, the group and everything else from before.
 const convo = [];
+// Examples are for getting started: after a few searches they go away.
+const SEARCHES_NAME = 'seat_scout_searches_done';
+const EXPERIENCED_AFTER = 3;
+const searchesDone = () => { try { return Number(Keychain.contains(SEARCHES_NAME) ? Keychain.get(SEARCHES_NAME) : 0) || 0; } catch (e) { return 0; } };
+const countSearch = () => { try { Keychain.set(SEARCHES_NAME, String(searchesDone() + 1)); } catch (e) { /* not counted */ } };
+// Two examples from what's playing now: a big film in a premium format, and a
+// well-reviewed smaller one on a free night. A rough title, as a person would type it.
+function currentExamples() {
+  const c = loadCatalog();
+  const films = withoutEventCopies((c && c.now) || []).map((x) => ({ t: x.title, i: infoFor(x.title) || {} }))
+    .filter((x) => x.i.genre && !/\b(event|unseen|anniversary|rental|marathon)\b|\(.*\)/i.test(x.t));
+  const rough = (t) => { const head = t.split(':')[0].trim(); return head.length >= 4 ? head : t; };
+  const byScore = (a, b) => (b.i.rt || 0) - (a.i.rt || 0);
+  const big = films.filter((x) => /sci-fi|action|superhero|adventure|fantasy/i.test(x.i.genre)).sort(byScore)[0];
+  const small = films.filter((x) => x !== big && /drama|comedy|romance|documentary/i.test(x.i.genre) && !/action|superhero|sci-fi/i.test(x.i.genre)).sort(byScore)[0];
+  const out = [];
+  if (big) out.push(`${rough(big.t)} in Dolby, weeknights`);
+  if (small) out.push(`${rough(small.t)} ${useCalendar() ? 'on my next free night' : 'Saturday afternoon'}`);
+  return out.length ? out : ['Dune in 70mm, best seats, I’m flexible'];
+}
 function showWelcome() {
+  const newcomer = searchesDone() < EXPERIENCED_AFTER;
   Object.assign(state, {
     headline: 'What do you want to see?',
-    note: 'Add who and when if it matters, e.g. “Wicked with 2 friends this weekend”. Rough titles are fine.',
+    note: newcomer ? 'Add who and when if it matters. Rough titles are fine.' : '',
     placeholder: 'Movie, who, when…', debug: false, options: [], checked: [], alternatives: [], ranked: [], readBack: [],
-    examples: ['Dune in 70mm, best seats, I’m flexible'],
+    examples: newcomer ? currentExamples() : [],
     past: [], you: '', log: [], sub: '', done: false, reload: false, startOver: false,
     watch: watchView(), catalog: catalogView(), watchMovie: '', watchOn: false,
   });
   if (!useCalendar()) {
-    state.note = 'Checking all Manhattan AMCs, not using your calendar. Add who and when if it matters, e.g. “Wicked with 2 friends Saturday night”.';
+    state.note = newcomer ? 'Checking all Manhattan AMCs, not using your calendar. Add who and when if it matters.' : '';
     Object.assign(state, { alternatives: [{ label: PERSONAL, ask: PERSONAL }], altLabel: 'Want picks that fit your schedule?' });
   } else state.altLabel = '';
 }
@@ -2872,6 +2893,7 @@ async function search(trigger = 'unknown') {
     const answer = cache.answer;
     phase('answer ready');
     finish('answer');
+    countSearch();
     report.answer = answer;
     report.steps.push({ at: `${Math.round((Date.now() - t0) / 1000)}s`, s: sinceSearch(), status: 'answer ready' });
 
