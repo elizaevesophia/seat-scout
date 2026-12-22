@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.77';
+const VERSION = '1.78';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -948,6 +948,7 @@ a.dbg.blk{display:table;margin-top:10px}
 a.dbg{display:inline-block;margin:0 0 6px;color:var(--muted);font-size:14px;text-decoration:underline;text-underline-offset:3px}
 a.cathead{display:block;margin:22px 0 4px;padding:12px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line);color:var(--text);text-decoration:none;font-weight:750;font-size:16px}
 .wl a.rm.on{color:var(--redText)}
+.rk.wl a.addm+a.addm{margin-left:18px}
 .rk.wl a.addm{display:inline-block;border:0;padding:12px 2px 4px;margin:0;color:var(--redText);text-decoration:none;font-weight:700;font-size:15px}
 .wbtn{display:inline-block;margin:0 0 14px;padding:8px 14px;border-radius:99px;border:1px solid #3a3a3a;color:var(--text);text-decoration:none;font-weight:650;font-size:15px}
 .wbtn.on{border-color:var(--red);color:var(--redText)}
@@ -1064,6 +1065,7 @@ function render(s){
       row.appendChild(go);row.appendChild(btn('rm','✕','seatscout://unwatch/'+i));wl.appendChild(row);
     });
     wl.appendChild(btn('addm','+ Add movies','seatscout://watchadd'));
+    if(s.watch.length)wl.appendChild(btn('addm','Share list','seatscout://watchshare'));
     m.appendChild(wl);
   }
   if(s.catalog){
@@ -1264,6 +1266,21 @@ function toggleShare(i) {
   state.shareSel = [...sel].sort((a, b) => a - b);
   return draw();
 }
+// The to-watch list as plain text for a message: what's playing first, then
+// what's coming, each with its opening date and the one-line pitch.
+function watchShareText() {
+  const rows = loadWatch().map((w) => {
+    const cat = catalogInfo(w.title), i = infoFor(w.title) || {};
+    const when = watchLine(w, Date.now(), cat);
+    const pitch = i.pitch || (i.pitchV ? '' : i.premise || '');
+    return { playing: !!(cat && cat.now), line: [`• ${w.title}`, cat && cat.now ? 'in theaters' : when].filter(Boolean).join(' — ') + (pitch ? `\n  ${pitch}` : '') };
+  });
+  return ['Movies I want to see:', ...rows.filter((r) => r.playing), ...rows.filter((r) => !r.playing)].map((r) => r.line || r).join('\n');
+}
+async function shareWatch() {
+  if (!loadWatch().length) return;
+  try { await ShareSheet.present([watchShareText()]); } catch (e) { /* cancelled */ }
+}
 async function sendShare() {
   const items = (state.shareSel || []).map((i) => ({ pick: picks[i], o: state.options[i] })).filter((x) => x.pick && x.o);
   if (!items.length) return;
@@ -1325,6 +1342,7 @@ screen.shouldAllowRequest = (req) => {
   if (action === 'watchtoggle') { toggleWatchCurrent(); return false; }
   if (action === 'unwatch') { unwatch(Number(idx)); return false; }
   if (action === 'watchadd') { askToAdd(); return false; }
+  if (action === 'watchshare') { shareWatch(); return false; }
   if (action === 'catalog') { toggleCatalog(); return false; }
   if (action === 'catalogrefresh') { catalogStatus = 'Reading AMC’s lists and the Manhattan theaters… (about a minute)'; state.catalog = catalogView(); draw(); updateCatalog(true, true); return false; }
   if (action === 'cadd') { let t = ''; try { t = decodeURIComponent(idx || ''); } catch (e) { /* bad link */ } if (t) catalogAdd(t); return false; }
