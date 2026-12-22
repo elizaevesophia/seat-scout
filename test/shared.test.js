@@ -200,43 +200,43 @@ test('coming films keep only the details Claude gave, and keep them on later run
   assert.strictEqual(b.movies.Pendulum.genre, 'Horror');
 });
 
-test('between lookups, gaps are filled: synopses of coming films, genres of playing ones', async () => {
-  const prompts = [];
+test('between lookups: unknown films are searched, researched ones just get a pitch written, playing ones a genre', async () => {
+  const calls = [];
   const { worker } = load(async (url, init) => {
-    prompts.push(JSON.parse(init.body).messages[0].content);
-    return claudeReply('{"movies":[{"title":"pendulum","premise":"A man relives one night to save his brother.","stars":["Someone Famous"],"genre":"Drama"},{"title":"The Debut","genre":"Drama","lang":"English"},{"title":"Behemoth","genre":"Comedy"},{"title":"Not Asked","premise":"x"}]}')();
+    const b = JSON.parse(init.body); const p = b.messages[0].content; calls.push({ p, search: !!b.tools });
+    const asked = [...p.matchAll(/^- (.+)$/gm)].map((m) => m[1]).concat([...p.matchAll(/"title":"([^"]+)"/g)].map((m) => m[1]));
+    return claudeReply(JSON.stringify({ movies: asked.map((t) => (t === 'The Debut' ? { title: 'the debut', genre: 'Drama', lang: 'English' } : { title: t, pitch: `Pitch for ${t}.` })).concat([{ title: 'Not Asked', pitch: 'x' }]) }))();
   });
   const e = env();
   const now = Date.now();
   e.kv.set('shared:catalog', JSON.stringify({ at: now, now: [{ title: 'Behemoth' }, { title: 'The Debut' }], soon: [{ title: 'Pendulum' }] }));
   e.kv.set('shared:info', JSON.stringify({ v: 3, at: now - 3600000, lastTry: now - 3600000,
-    movies: { Behemoth: { genre: 'Horror', rt: 88, at: now }, 'The Debut': { genre: '', lang: '', rt: 91, at: now }, Pendulum: { genre: 'Drama', lang: 'English', rt: null, at: now, basis: 'True story' } },
+    movies: { Behemoth: { genre: 'Horror', rt: 88, at: now }, 'The Debut': { genre: '', lang: '', rt: 91, at: now }, Pendulum: { genre: 'Drama', lang: 'English', rt: null, at: now, premise: 'A husband grows paranoid.', stars: ['Joseph Gordon-Levitt'] } },
     soon: [{ title: 'Lice', release: '2027-02-05' }] }));
   const r = (await (await worker.fetch(req('/shared/info', { method: 'POST', owner: OWNER }), e)).json()).info;
-  assert.strictEqual(prompts.length, 2, 'coming films and playing films in separate calls');
-  assert.match(prompts[0], /- Pendulum/);
-  assert.match(prompts[0], /- Lice/, 'web coming-soon films too');
-  assert.match(prompts[1], /- The Debut/);
-  assert.doesNotMatch(prompts.join(' '), /- Behemoth/, 'already has a genre');
-  assert.strictEqual(r.movies.Pendulum.premise, 'A man relives one night to save his brother.');
-  assert.strictEqual(r.movies.Pendulum.basis, 'True story', 'kept');
-  assert.deepStrictEqual(r.movies.Pendulum.stars, ['Someone Famous']);
+  const searched = calls.filter((c) => c.search).map((c) => c.p).join(' '), written = calls.filter((c) => !c.search).map((c) => c.p).join(' ');
+  assert.match(searched, /- Lice/, 'nothing known: searched');
+  assert.match(searched, /- The Debut/, 'genre: searched');
+  assert.doesNotMatch(searched, /Pendulum/, 'researched before: no search');
+  assert.match(written, /"title":"Pendulum".*Joseph Gordon-Levitt/, 'its facts go to the writer');
+  assert.doesNotMatch(searched + written, /Behemoth/, 'nothing missing');
+  assert.strictEqual(r.movies.Pendulum.pitch, 'Pitch for Pendulum.');
+  assert.strictEqual(r.movies.Lice.pitch, 'Pitch for Lice.');
   assert.strictEqual(r.movies['The Debut'].genre, 'Drama');
-  assert.strictEqual(r.movies['The Debut'].rt, 91);
   assert.strictEqual(r.movies.Behemoth.genre, 'Horror', 'never overwritten');
   assert.strictEqual(r.movies['Not Asked'], undefined, 'only films asked about');
-  assert.strictEqual(r.fillFound, 2);
-  // Within 6 hours: no second try, even with gaps left (Lice had no answer).
+  // Within 6 hours: nothing more.
+  const n = calls.length;
   await worker.fetch(req('/shared/info', { method: 'POST', owner: OWNER }), e);
-  assert.strictEqual(prompts.length, 2);
+  assert.strictEqual(calls.length, n);
 });
 
-test('many coming films are filled in batches; titles match without punctuation; the owner can refill now', async () => {
+test('many unknown films are searched in batches of 5; the owner can refill now, no one else', async () => {
   const prompts = [];
   const { worker } = load(async (url, init) => {
     const p = JSON.parse(init.body).messages[0].content; prompts.push(p);
     const asked = [...p.matchAll(/^- (.+)$/gm)].map((m) => m[1]);
-    return claudeReply(JSON.stringify({ movies: asked.map((t) => (t === 'Behemoth!' ? { title: 'Behemoth', genre: 'Horror' } : { title: t, premise: `About ${t}.` })) }))();
+    return claudeReply(JSON.stringify({ movies: asked.map((t) => (t === 'Behemoth!' ? { title: 'Behemoth', genre: 'Horror' } : { title: t, pitch: `About ${t}.` })) }))();
   });
   const e = env();
   const now = Date.now();
@@ -246,11 +246,9 @@ test('many coming films are filled in batches; titles match without punctuation;
   await worker.fetch(req('/shared/info', { method: 'POST', owner: OWNER }), e);
   assert.strictEqual(prompts.length, 0, 'waits 6 hours between fills');
   const r = (await (await worker.fetch(new Request('https://w.example/shared/info', { method: 'POST', headers: { 'x-seat-scout-owner': OWNER, 'x-seat-scout-refill': 'yes', 'cf-connecting-ip': '1.2.3.4' } }), e)).json()).info;
-  assert.strictEqual(prompts.length, 6, '5 coming films per call (23 → 5 calls), playing films in their own');
-  assert.strictEqual(r.movies['Film 22'].premise, 'About Film 22.');
-  assert.strictEqual(r.movies['Behemoth!'].genre, 'Horror');
-  assert.strictEqual(r.fillFound, 24);
-  // Someone without the owner code can't force one.
+  assert.strictEqual(prompts.length, 6, '23 coming films in 5 calls, the playing one in its own');
+  assert.strictEqual(r.movies['Film 22'].pitch, 'About Film 22.');
+  assert.strictEqual(r.movies['Behemoth!'].genre, 'Horror', 'titles match without punctuation');
   const n = prompts.length;
   await worker.fetch(new Request('https://w.example/shared/info', { method: 'POST', headers: { 'x-seat-scout-refill': 'yes', 'cf-connecting-ip': '5.6.7.8' } }), e);
   assert.strictEqual(prompts.length, n);

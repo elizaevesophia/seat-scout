@@ -136,15 +136,36 @@ function cleanCatalog(body) {
 }
 
 const ymdUTC = (d) => d.toISOString().slice(0, 10);
+// What a coming film's row says: Claude's judgment of what's worth knowing,
+// written once, not a set of fields.
+const PITCH = `"pitch": what someone deciding whether to see it would most want to know, in one short sentence (two at most, 25 words in all). Usually what it's about, plus whatever genuinely sets it apart (the director, a star, the studio, the source, festival buzz), but only what's actually notable for this film. Say each thing once and nothing the title already makes obvious. Plain and specific, no hype words. Empty rather than a guess.`;
 function infoPrompt(titles, today) {
-  return `Today is ${today}.\n\nFilms (from AMC's lists):\n${titles.map((t) => `- ${t}`).join('\n') || '(none yet)'}\n\nFor each film: its main genres (one or two, e.g. "Sci-fi, action"), its original language (e.g. "English", "Hindi", "Telugu"), and its Rotten Tomatoes Tomatometer score as a whole number (null only if it has no score yet or you can't find it: never estimate).\n\nAlso list up to 25 films opening in US theaters over the next 12 weeks (wide releases first, then notable limited releases): exact title, opening date, genres, and original language.\n\nFor every film that hasn't opened yet (in either list), also give what would make a moviegoer want to see it:\n- "premise": one plain sentence of at most 15 words saying what it's about, without restating the title. Always give this when you can find it.\n- "studio": only a label that tells you something about the film (e.g. A24, Neon, Searchlight, Focus Features, Mubi, Pixar, Marvel Studios, Blumhouse, Studio Ghibli). Leave it empty for a general distributor (Sony, Universal, Warner Bros., Paramount, Lionsgate...) unless it's the studio's own franchise.\n- "director": only a director many moviegoers would know by name (e.g. Greta Gerwig, Denis Villeneuve, Jordan Peele). Otherwise empty.\n- "stars": at most two leads, only actors many moviegoers would know by name. Otherwise an empty list.\n- "basis": only when it matters and the title and premise don't already make it obvious, a few words like "Based on the bestselling novel" or "Remake of the 1982 film". Never "Sequel to Jumanji…" for a film called Jumanji, or "Based on true events" when the premise already names the real events. Otherwise empty.\n- "buzz": only real festival or award attention, a few words like "Cannes Palme d'Or winner" or "Strong Venice reviews". Otherwise empty.\nWhen unsure whether someone counts as well known, leave it out. Never guess or invent.\n\nUse your searches (you have ${INFO_SEARCHES}) on Rotten Tomatoes' current-releases pages, a box-office roundup, and an upcoming release calendar.\n\nReply with only this JSON, no other text:\n{"movies":[{"title":"","genre":"","lang":"","rt":null,"premise":"","studio":"","director":"","stars":[],"basis":"","buzz":""}],"comingSoon":[{"title":"","opens":"YYYY-MM-DD","genre":"","lang":"","premise":"","studio":"","director":"","stars":[],"basis":"","buzz":""}]}\n(Leave the extra fields empty for films already playing.)`;
+  return `Today is ${today}.\n\nFilms (from AMC's lists):\n${titles.map((t) => `- ${t}`).join('\n') || '(none yet)'}\n\nFor each film: its main genres (one or two, e.g. "Sci-fi, action"), its original language (e.g. "English", "Hindi", "Telugu"), and its Rotten Tomatoes Tomatometer score as a whole number (null only if it has no score yet or you can't find it: never estimate).\n\nAlso list up to 25 films opening in US theaters over the next 12 weeks (wide releases first, then notable limited releases): exact title, opening date, genres, and original language.\n\nFor every film that hasn't opened yet (in either list), also give its ${PITCH}\n\nUse your searches (you have ${INFO_SEARCHES}) on Rotten Tomatoes' current-releases pages, a box-office roundup, and an upcoming release calendar.\n\nReply with only this JSON, no other text:\n{"movies":[{"title":"","genre":"","lang":"","rt":null,"pitch":""}],"comingSoon":[{"title":"","opens":"YYYY-MM-DD","genre":"","lang":"","pitch":""}]}\n(Leave "pitch" empty for films already playing.)`;
 }
 // Second pass: the Tomatometer of each film playing now that the first pass left blank.
 function scoresPrompt(titles, today) {
   return `Today is ${today}.\n\nFind the current Rotten Tomatoes Tomatometer score of each of these films, playing in US theaters now. Search Rotten Tomatoes for each one (several films can share a search). Use null only if Rotten Tomatoes really has no Tomatometer for it yet (too few reviews, or a re-release/event without its own page): never estimate.\n\n${titles.map((t) => `- ${t}`).join('\n')}\n\nReply with only this JSON, no other text:\n{"movies":[{"title":"","rt":null}]}`;
 }
 function fillPrompt(soon, now, today) {
-  return `Today is ${today}.\n\nFill in what's missing about these films. They are new or very recent, so your own knowledge is likely missing or out of date: search the web for each one (one search can cover two films), then answer from what you found.${soon.length ? `\n\nNot yet open (or just opening) in US theaters. The main thing, for every one of these films: a "premise", one plain sentence of at most 15 words saying what it's about (from its logline or trailer). Also, only if notable: "studio" (a label that tells you something, like A24, Neon, Pixar, Blumhouse; never a general distributor), "director" (one many moviegoers know by name), "stars" (at most two leads many moviegoers know), "basis" (e.g. "Sequel to …", "Based on the bestselling novel"), "buzz" (real festival or award attention). Leave those empty when unsure.\n${soon.map((t) => `- ${t}`).join('\n')}` : ''}${now.length ? `\n\nPlaying now: for each, its main genres (one or two, e.g. "Drama, thriller") and original language.\n${now.map((t) => `- ${t}`).join('\n')}` : ''}\n\nEach fact once: the premise shouldn't restate the title, and "basis" only adds what the title and premise don't already say (never "Sequel to Jumanji…" for a Jumanji film). Never guess: leave a field empty if you can't find it.\n\nReply with only this JSON, no other text:\n{"movies":[{"title":"","genre":"","lang":"","premise":"","studio":"","director":"","stars":[],"basis":"","buzz":""}]}`;
+  return `Today is ${today}.\n\nFill in what's missing about these films. They are new or very recent, so your own knowledge is likely missing or out of date: search the web for each one (one search can cover two films), then answer from what you found.${soon.length ? `\n\nNot yet open (or just opening) in US theaters. For each, its ${PITCH}\n${soon.map((t) => `- ${t}`).join('\n')}` : ''}${now.length ? `\n\nPlaying now: for each, its main genres (one or two, e.g. "Drama, thriller") and original language.\n${now.map((t) => `- ${t}`).join('\n')}` : ''}\n\nNever guess: leave a field empty if you can't find it.\n\nReply with only this JSON, no other text:\n{"movies":[{"title":"","genre":"","lang":"","pitch":""}]}`;
+}
+// Films already researched (facts kept from earlier lookups) only need the
+// pitch written: no web search, so it costs about a cent.
+function composePrompt(films) {
+  return `For each of these films coming to US theaters, write its ${PITCH}\n\nWhat earlier research found (use it with what you know; leave the pitch empty if it's too thin to say anything useful):\n${films.map((f) => JSON.stringify(f)).join('\n')}\n\nReply with only this JSON, no other text:\n{"movies":[{"title":"","pitch":""}]}`;
+}
+const FACT_KEYS = ['premise', 'studio', 'director', 'stars', 'basis', 'buzz'];
+async function runCompose(env, info, cat, now) {
+  const nowT = new Set((cat.now || []).map((x) => x.title));
+  const soonT = new Set([...(cat.soon || []).map((x) => x.title), ...(info.soon || []).map((x) => x.title)].filter((t) => !nowT.has(t)));
+  const todo = Object.entries(info.movies || {}).filter(([t, m]) => soonT.has(t) && !m.pitch && !m.composed && FACT_KEYS.some((k) => m[k] && m[k].length)).slice(0, 40);
+  if (!todo.length) return false;
+  todo.forEach(([t]) => { info.movies[t] = { ...info.movies[t], composed: now }; }); // once per film
+  const facts = todo.map(([t, m]) => ({ title: t, ...Object.fromEntries(FACT_KEYS.filter((k) => m[k] && m[k].length).map((k) => [k, m[k]])) }));
+  const meta = {};
+  try { info.composeFound = mergeFill(info, await askSearch(env, composePrompt(facts), 0, meta), now); delete info.composeError; } catch (e) { info.composeError = String(e.message || e).slice(0, 120); }
+  info.composeRun = { asked: todo.length, ...meta };
+  return true;
 }
 // "Behemoth!" and "Behemoth" are the same film: punctuation and case don't count.
 const sameTitle = (a, b) => { const n = (x) => String(x).toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, ''); return !!n(a) && n(a) === n(b); };
@@ -174,7 +195,8 @@ function gaps(info, cat, now = Date.now()) {
   };
   const nowT = [...new Set((cat.now || []).map((x) => x.title))];
   const soonT = [...new Set([...(cat.soon || []).map((x) => x.title), ...(info.soon || []).map((x) => x.title)])].filter((t) => !nowT.includes(t));
-  return { soon: soonT.filter((t) => !has(t, 'premise') && due(t)).slice(0, 30), now: nowT.filter((t) => !has(t, 'genre') && due(t)).slice(0, 7) };
+  const known = (t) => FACT_KEYS.some((k) => has(t, k)); // researched before: the pitch is written without a search
+  return { soon: soonT.filter((t) => !has(t, 'pitch') && !known(t) && due(t)).slice(0, 30), now: nowT.filter((t) => !has(t, 'genre') && due(t)).slice(0, 7) };
 }
 async function runFill(env, info, cat, now) {
   const g = gaps(info, cat, now);
@@ -208,7 +230,7 @@ async function runFill(env, info, cat, now) {
 // What makes a coming film worth a look: kept only when Claude gave it.
 function details(m) {
   const str = (v, n) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, n) : '');
-  const d = { premise: str(m.premise, 140), studio: str(m.studio, 40), director: str(m.director, 50), basis: str(m.basis, 70), buzz: str(m.buzz, 70),
+  const d = { pitch: str(m.pitch, 220), premise: str(m.premise, 140), studio: str(m.studio, 40), director: str(m.director, 50), basis: str(m.basis, 70), buzz: str(m.buzz, 70),
     stars: (Array.isArray(m.stars) ? m.stars : []).map((x) => str(x, 40)).filter(Boolean).slice(0, 2) };
   Object.keys(d).forEach((k) => { if (!d[k] || (Array.isArray(d[k]) && !d[k].length)) delete d[k]; });
   return d;
@@ -227,7 +249,7 @@ function parseInfo(text, prev, now) {
     const t = line(m.title, 150), old = movies[t] || {};
     movies[t] = { genre: line(m.genre || old.genre, 40), lang: line(m.lang || old.lang, 30),
       rt: Number.isFinite(m.rt) ? m.rt : (Number.isFinite(old.rt) ? old.rt : null), at: now, ...details(old), ...details(m),
-      ...(old.fillTries ? { fillTries: old.fillTries, fillAt: old.fillAt } : {}) }; // the daily lookup keeps the try count
+      ...(old.fillTries ? { fillTries: old.fillTries, fillAt: old.fillAt } : {}), ...(old.composed ? { composed: old.composed } : {}) }; // the daily lookup keeps the try counts
   };
   (j.movies || []).forEach(put);
   (j.comingSoon || []).forEach(put);
@@ -259,7 +281,7 @@ async function askSearch(env, content, maxUses, meta = {}) {
       headers: { 'x-api-key': env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01', 'anthropic-beta': 'server-side-fallback-2026-07-01', 'content-type': 'application/json' },
       body: JSON.stringify({ model: MODEL, max_tokens: 8000, fallbacks: 'default', output_config: { effort: 'low' },
         system: `${INFO_PREFIX}, an app that finds AMC seats in New York. Be accurate: leave a field empty rather than guess.`,
-        tools: [{ type: 'web_search_20260318', name: 'web_search', max_uses: maxUses }], messages, ...(container ? { container } : {}) }),
+        ...(maxUses ? { tools: [{ type: 'web_search_20260318', name: 'web_search', max_uses: maxUses }] } : {}), messages, ...(container ? { container } : {}) }),
     });
     res = await r.json();
     if (res.usage) {
@@ -295,7 +317,9 @@ async function runInfo(env, force = false, refill = false) {
     // Between daily lookups: fill gaps (synopses, genres) at most every 6 hours.
     if (sameKind && (refill || now - (prev.fillTry || 0) >= INFO_RETRY_MS)) {
       const info = { ...prev, movies: { ...prev.movies } };
-      if (await runFill(env, info, cat, now)) { if (info.fillFound) info.rev = now; await env.SEATSCOUT.put('shared:info', JSON.stringify(info)); return info; }
+      const filled = await runFill(env, info, cat, now);
+      const composed = await runCompose(env, info, cat, now);
+      if (filled || composed) { if (info.fillFound || info.composeFound) info.rev = now; await env.SEATSCOUT.put('shared:info', JSON.stringify(info)); return info; }
     }
     return prev;
   }
@@ -307,6 +331,7 @@ async function runInfo(env, force = false, refill = false) {
     try { got.scoresFound = mergeScores(got, await askSearch(env, scoresPrompt(blank, today), SCORE_SEARCHES), now); } catch (e) { got.scoresError = String(e.message || e).slice(0, 120); }
   }
   await runFill(env, got, cat, now);
+  await runCompose(env, got, cat, now);
   got.rev = now;
   await env.SEATSCOUT.put('shared:info', JSON.stringify(got));
   return got;
