@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.75';
+const VERSION = '1.76';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -394,7 +394,8 @@ function saveWatch(list) {
 // Each saved film keeps its pitch, so the list says why it's there.
 function watchView() {
   return loadWatch().map((w) => { const i = infoFor(w.title) || {};
-    return { title: w.title, sub: [watchLine(w, Date.now(), catalogInfo(w.title)), infoLine(w.title)].filter(Boolean).join(' · '), pr: i.pitch || i.premise || '' }; });
+    const cat = catalogInfo(w.title);
+    return { title: w.title, sub: [watchLine(w, Date.now(), cat), cat && cat.now ? String(cat.runtime || '').toLowerCase() : '', infoLine(w.title)].filter(Boolean).join(' · '), pr: i.pitchV ? i.pitch || '' : i.pitch || i.premise || '' }; });
 }
 
 // ---------- in theaters & coming soon ----------
@@ -430,7 +431,8 @@ function catalogForPlan() {
 function catalogTitles() { const c = loadCatalog() || {}; return [...(c.now || []), ...soonList()].map((x) => x.title); }
 function catalogInfo(title) {
   const c = loadCatalog() || { now: [], soon: [] };
-  if ((c.now || []).some((x) => sameMovie(x.title, title))) return { now: true };
+  const playing = (c.now || []).find((x) => sameMovie(x.title, title));
+  if (playing) return { now: true, runtime: playing.runtime || '' };
   const s = soonList().find((x) => sameMovie(x.title, title));
   return s ? { soon: true, release: s.release } : null;
 }
@@ -815,7 +817,8 @@ function soonList() {
 function soonDetails(title) {
   const i = infoFor(title) || {};
   // Claude's one-line pitch, written with judgment about what's worth knowing.
-  if (i.pitch) return { who: '', premise: i.pitch };
+  // An empty pitch written to the current brief means the title says it all.
+  if (i.pitch || i.pitchV) return { who: '', premise: i.pitch || '' };
   const who = [i.studio, i.director ? `Dir. ${i.director}` : '', (i.stars || []).join(', '), i.basis, i.buzz].filter(Boolean).join(' · ');
   return { who, premise: i.premise || '' };
 }

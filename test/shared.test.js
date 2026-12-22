@@ -273,3 +273,27 @@ test('each film is looked for at most 3 times, spaced out, then never again', ()
   const out = parseInfo('{"movies":[{"title":"Obscure","genre":"Drama","rt":null}],"comingSoon":[]}', info(2, 1), t0);
   assert.strictEqual(out.movies.Obscure.fillTries, 2);
 });
+
+test('pitches from the older, longer brief are rewritten once, without a search; an empty one means nothing to add', async () => {
+  const calls = [];
+  const { worker } = load(async (url, init) => {
+    const b = JSON.parse(init.body); calls.push({ p: b.messages[0].content, search: !!b.tools });
+    return claudeReply('{"movies":[{"title":"Jumanji: Open World","pitch":""},{"title":"Artificial","pitch":"Guadagnino on OpenAI’s boardroom coup, with Andrew Garfield."}]}')();
+  }, { compose: true });
+  const e = env();
+  const now = Date.now();
+  e.kv.set('shared:catalog', JSON.stringify({ at: now, now: [], soon: [{ title: 'Jumanji: Open World' }, { title: 'Artificial' }] }));
+  e.kv.set('shared:info', JSON.stringify({ v: 3, at: now - 3600000, lastTry: now - 3600000, composed: 1, movies: {
+    'Jumanji: Open World': { genre: 'Adventure', rt: null, at: now, composed: now - 1000, pitch: 'Dwayne Johnson and Kevin Hart return as the game’s avatars and chaos spill into the real world.' },
+    Artificial: { genre: 'Drama', rt: null, at: now, composed: now - 1000, pitch: 'Luca Guadagnino dramatizes Sam Altman’s 2023 ouster from and return to OpenAI, with Andrew Garfield.' } }, soon: [] }));
+  const r = (await (await worker.fetch(req('/shared/info', { method: 'POST', owner: OWNER }), e)).json()).info;
+  assert.strictEqual(calls.length, 1);
+  assert.strictEqual(calls[0].search, false);
+  assert.match(calls[0].p, /earlierPitch/);
+  assert.strictEqual(r.movies.Artificial.pitch, 'Guadagnino on OpenAI’s boardroom coup, with Andrew Garfield.');
+  assert.strictEqual(r.movies['Jumanji: Open World'].pitch, '', 'the title says it all');
+  // Six hours on: nothing is searched or rewritten again.
+  const later = JSON.parse(e.kv.get('shared:info')); later.fillTry = now - 7 * 3600000; e.kv.set('shared:info', JSON.stringify(later));
+  await worker.fetch(req('/shared/info', { method: 'POST', owner: OWNER }), e);
+  assert.strictEqual(calls.length, 1);
+});
