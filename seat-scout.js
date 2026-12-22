@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.69';
+const VERSION = '1.70';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -317,17 +317,15 @@ function watchNoteListings(list, movies, day, theater, now = Date.now()) {
 // Now Playing / Coming Soon lists say about it ({ now: true } or { release }).
 function watchLine(w, now = Date.now(), cat = null) {
   if (w.booked) return `On your calendar ${w.booked}`;
-  if (w.playing && now - w.playing.at < 14 * 86400000) {
-    // Where AMC lists it (from a search's listings), not something you watched.
-    const [, mo, d] = w.playing.day.split('-').map(Number);
-    const where = w.playing.theater.replace(/^AMC /, '');
-    const t = new Date(now), todayYmd = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
-    return w.playing.day > todayYmd ? `Showing from ${mo}/${d} · e.g. ${where}` : `In theaters · e.g. ${where}`;
-  }
-  if (cat && cat.now) return 'In theaters · tap to find seats';
-  if (cat && cat.release) return `Coming soon · ${releaseLabel(cat.release)}`;
+  // Kept short: a film in theaters needs no label (genre and score follow);
+  // a coming one shows just its opening date.
+  const t = new Date(now), todayYmd = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
+  const opens = (day) => { const [, mo, d] = String(day).split('-').map(Number); return mo && d ? `Opens ${mo}/${d}` : ''; };
+  if (w.playing && now - w.playing.at < 14 * 86400000) return w.playing.day > todayYmd ? opens(w.playing.day) : '';
+  if (cat && cat.now) return '';
+  if (cat && cat.release) return cat.release > todayYmd ? opens(cat.release) : '';
   if (cat && cat.soon) return 'Coming soon';
-  return 'Tap to find seats';
+  return '';
 }
 // "Releases Friday, December 25", "Opens Jan 9, 2027" -> "2026-12-25" (the
 // next such date: a month already well past means next year), or ''.
@@ -959,6 +957,19 @@ document.getElementById('f').addEventListener('submit',function(e){
   q.value='';q.blur();document.getElementById('qh').hidden=true;
   location.href='seatscout://ask/'+encodeURIComponent(v);
 });
+// iPhone keeps a bottom-pinned bar behind the keyboard: lift the box above it.
+(function(){
+  var vv=window.visualViewport,f=document.getElementById('f');
+  if(!vv||!f)return;
+  function lift(){
+    var gap=Math.max(0,window.innerHeight-vv.height-vv.offsetTop);
+    f.style.bottom=gap+'px';
+    f.style.paddingBottom=gap>0?'10px':'';
+  }
+  vv.addEventListener('resize',lift);vv.addEventListener('scroll',lift);
+  document.getElementById('q').addEventListener('focus',function(){setTimeout(lift,50);setTimeout(lift,350);});
+  document.getElementById('q').addEventListener('blur',function(){setTimeout(lift,50);});
+})();
 // A to-watch title goes in the box so you can add who, when or where first.
 function pickWatch(t){
   var q=document.getElementById('q'),h=document.getElementById('qh');
@@ -1024,7 +1035,7 @@ function render(s){
     m.appendChild(ex);
   }
   if(s.watch){
-    label(m,'To watch'+(s.watch.length?' · tap, add details, Send':''));
+    label(m,'To watch');
     var wl=el('div','rk wl');
     if(!s.watch.length)wl.appendChild(el('div','hint','Nothing saved yet. Type “add Dune to my list”, or tap “+ To watch” on any search.'));
     s.watch.forEach(function(w,i){
