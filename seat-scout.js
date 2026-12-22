@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.71';
+const VERSION = '1.72';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -808,9 +808,21 @@ function soonList() {
     .sort((a, b) => (a.release || '9999').localeCompare(b.release || '9999'));
 }
 // Coming films: who and what is behind it (only what's notable), and a one-line premise.
+// Each fact once: "Sequel to Jumanji…" under "Jumanji: Open World", or "Based
+// on true events" above a premise about real events, says nothing new.
+const SKIP_WORDS = new Set(['the', 'and', 'of', 'a', 'an', 'to', 'in', 'on', 'part', 'film', 'movie', 'sequel', 'based', 'story', 'true', 'events', 'remake', 'series', 'original']);
+function basisAddsSomething(basis, title, premise) {
+  if (!basis) return false;
+  const words = (x) => String(x).toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').split(/\s+/).filter((w) => w.length >= 4 && !SKIP_WORDS.has(w));
+  const t = new Set(words(title));
+  if (words(basis).some((w) => t.has(w))) return false;
+  if (premise && /\b(true|real)[- ](story|events|life)\b|\binspired by\b/i.test(basis)) return false;
+  return true;
+}
 function soonDetails(title) {
   const i = infoFor(title) || {};
-  const who = [i.studio, i.director ? `Dir. ${i.director}` : '', (i.stars || []).join(', '), i.basis, i.buzz].filter(Boolean).join(' · ');
+  const basis = basisAddsSomething(i.basis, title, i.premise) ? i.basis : '';
+  const who = [i.studio, i.director ? `Dir. ${i.director}` : '', (i.stars || []).join(', '), basis, i.buzz].filter(Boolean).join(' · ');
   return { who, premise: i.premise || '' };
 }
 // "PENDULUM Special Q&A with…" or "Avengers: Doomsday RealD 3D Fan Event" is
