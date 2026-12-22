@@ -213,11 +213,11 @@ test('between lookups, gaps are filled: synopses of coming films, genres of play
     movies: { Behemoth: { genre: 'Horror', rt: 88, at: now }, 'The Debut': { genre: '', lang: '', rt: 91, at: now }, Pendulum: { genre: 'Drama', lang: 'English', rt: null, at: now, basis: 'True story' } },
     soon: [{ title: 'Lice', release: '2027-02-05' }] }));
   const r = (await (await worker.fetch(req('/shared/info', { method: 'POST', owner: OWNER }), e)).json()).info;
-  assert.strictEqual(prompts.length, 1);
+  assert.strictEqual(prompts.length, 2, 'coming films and playing films in separate calls');
   assert.match(prompts[0], /- Pendulum/);
   assert.match(prompts[0], /- Lice/, 'web coming-soon films too');
-  assert.match(prompts[0], /- The Debut/);
-  assert.doesNotMatch(prompts[0], /- Behemoth/, 'already has a genre');
+  assert.match(prompts[1], /- The Debut/);
+  assert.doesNotMatch(prompts.join(' '), /- Behemoth/, 'already has a genre');
   assert.strictEqual(r.movies.Pendulum.premise, 'A man relives one night to save his brother.');
   assert.strictEqual(r.movies.Pendulum.basis, 'True story', 'kept');
   assert.deepStrictEqual(r.movies.Pendulum.stars, ['Someone Famous']);
@@ -228,7 +228,7 @@ test('between lookups, gaps are filled: synopses of coming films, genres of play
   assert.strictEqual(r.fillFound, 2);
   // Within 6 hours: no second try, even with gaps left (Lice had no answer).
   await worker.fetch(req('/shared/info', { method: 'POST', owner: OWNER }), e);
-  assert.strictEqual(prompts.length, 1);
+  assert.strictEqual(prompts.length, 2);
 });
 
 test('many coming films are filled in batches; titles match without punctuation; the owner can refill now', async () => {
@@ -246,7 +246,7 @@ test('many coming films are filled in batches; titles match without punctuation;
   await worker.fetch(req('/shared/info', { method: 'POST', owner: OWNER }), e);
   assert.strictEqual(prompts.length, 0, 'waits 6 hours between fills');
   const r = (await (await worker.fetch(new Request('https://w.example/shared/info', { method: 'POST', headers: { 'x-seat-scout-owner': OWNER, 'x-seat-scout-refill': 'yes', 'cf-connecting-ip': '1.2.3.4' } }), e)).json()).info;
-  assert.strictEqual(prompts.length, 3, '10 + 10 + 3');
+  assert.strictEqual(prompts.length, 6, '5 coming films per call (23 → 5 calls), playing films in their own');
   assert.strictEqual(r.movies['Film 22'].premise, 'About Film 22.');
   assert.strictEqual(r.movies['Behemoth!'].genre, 'Horror');
   assert.strictEqual(r.fillFound, 24);
