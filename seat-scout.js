@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.74';
+const VERSION = '1.76';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -391,7 +391,12 @@ function saveWatch(list) {
   }
 }
 // What the start screen shows.
-function watchView() { return loadWatch().map((w) => ({ title: w.title, sub: [watchLine(w, Date.now(), catalogInfo(w.title)), infoLine(w.title)].filter(Boolean).join(' · ') })); }
+// Each saved film keeps its pitch, so the list says why it's there.
+function watchView() {
+  return loadWatch().map((w) => { const i = infoFor(w.title) || {};
+    const cat = catalogInfo(w.title);
+    return { title: w.title, sub: [watchLine(w, Date.now(), cat), cat && cat.now ? String(cat.runtime || '').toLowerCase() : '', infoLine(w.title)].filter(Boolean).join(' · '), pr: i.pitchV ? i.pitch || '' : i.pitch || i.premise || '' }; });
+}
 
 // ---------- in theaters & coming soon ----------
 // AMC's own Now Playing and Coming Soon pages, read in a hidden page on this
@@ -426,7 +431,8 @@ function catalogForPlan() {
 function catalogTitles() { const c = loadCatalog() || {}; return [...(c.now || []), ...soonList()].map((x) => x.title); }
 function catalogInfo(title) {
   const c = loadCatalog() || { now: [], soon: [] };
-  if ((c.now || []).some((x) => sameMovie(x.title, title))) return { now: true };
+  const playing = (c.now || []).find((x) => sameMovie(x.title, title));
+  if (playing) return { now: true, runtime: playing.runtime || '' };
   const s = soonList().find((x) => sameMovie(x.title, title));
   return s ? { soon: true, release: s.release } : null;
 }
@@ -811,7 +817,8 @@ function soonList() {
 function soonDetails(title) {
   const i = infoFor(title) || {};
   // Claude's one-line pitch, written with judgment about what's worth knowing.
-  if (i.pitch) return { who: '', premise: i.pitch };
+  // An empty pitch written to the current brief means the title says it all.
+  if (i.pitch || i.pitchV) return { who: '', premise: i.pitch || '' };
   const who = [i.studio, i.director ? `Dir. ${i.director}` : '', (i.stars || []).join(', '), i.basis, i.buzz].filter(Boolean).join(' · ');
   return { who, premise: i.premise || '' };
 }
@@ -1050,7 +1057,7 @@ function render(s){
       var row=el('div','x'),go=btn('',null,'#');
       go.onclick=(function(t){return function(e){e.preventDefault();pickWatch(t);};})(w.title);
       go.style.cssText='flex:1;min-width:0;border:0;padding:0';
-      var t=el('div','w');t.appendChild(el('div','t',w.title));t.appendChild(el('div','s',w.sub));go.appendChild(t);
+      var t=el('div','w');t.appendChild(el('div','t',w.title));if(w.sub)t.appendChild(el('div','s',w.sub));if(w.pr)t.appendChild(el('div','s pr',w.pr));go.appendChild(t);
       row.appendChild(go);row.appendChild(btn('rm','✕','seatscout://unwatch/'+i));wl.appendChild(row);
     });
     wl.appendChild(btn('addm','+ Add movies','seatscout://watchadd'));

@@ -138,7 +138,8 @@ function cleanCatalog(body) {
 const ymdUTC = (d) => d.toISOString().slice(0, 10);
 // What a coming film's row says: Claude's judgment of what's worth knowing,
 // written once, not a set of fields.
-const PITCH = `"pitch": what someone deciding whether to see it would most want to know, in one short sentence (two at most, 25 words in all). Usually what it's about, plus whatever genuinely sets it apart (the director, a star, the studio, the source, festival buzz), but only what's actually notable for this film. Say each thing once and nothing the title already makes obvious. Plain and specific, no hype words. Empty rather than a guess.`;
+const PITCH = `"pitch": one short line (at most 12 words) telling someone deciding whether to see it what the title doesn't: what it's really about, or whatever genuinely sets it apart (the director, a star, the studio, the source, strong reviews or festival buzz), whichever is most useful for this film. If the title already says it (a sequel, a re-release, a famous story), give the hook instead, or leave it empty when there's nothing worth adding. Say each thing once, plainly, no hype. Empty rather than a guess.`;
+const PITCH_V = 2; // pitches written to an older brief are rewritten once (no search)
 function infoPrompt(titles, today) {
   return `Today is ${today}.\n\nFilms (from AMC's lists):\n${titles.map((t) => `- ${t}`).join('\n') || '(none yet)'}\n\nFor each film: its main genres (one or two, e.g. "Sci-fi, action"), its original language (e.g. "English", "Hindi", "Telugu"), and its Rotten Tomatoes Tomatometer score as a whole number (null only if it has no score yet or you can't find it: never estimate).\n\nAlso list up to 25 films opening in US theaters over the next 12 weeks (wide releases first, then notable limited releases): exact title, opening date, genres, and original language.\n\nFor every film that hasn't opened yet (in either list), also give its ${PITCH}\n\nUse your searches (you have ${INFO_SEARCHES}) on Rotten Tomatoes' current-releases pages, a box-office roundup, and an upcoming release calendar.\n\nReply with only this JSON, no other text:\n{"movies":[{"title":"","genre":"","lang":"","rt":null,"pitch":""}],"comingSoon":[{"title":"","opens":"YYYY-MM-DD","genre":"","lang":"","pitch":""}]}\n(Leave "pitch" empty for films already playing.)`;
 }
@@ -147,23 +148,39 @@ function scoresPrompt(titles, today) {
   return `Today is ${today}.\n\nFind the current Rotten Tomatoes Tomatometer score of each of these films, playing in US theaters now. Search Rotten Tomatoes for each one (several films can share a search). Use null only if Rotten Tomatoes really has no Tomatometer for it yet (too few reviews, or a re-release/event without its own page): never estimate.\n\n${titles.map((t) => `- ${t}`).join('\n')}\n\nReply with only this JSON, no other text:\n{"movies":[{"title":"","rt":null}]}`;
 }
 function fillPrompt(soon, now, today) {
-  return `Today is ${today}.\n\nFill in what's missing about these films. They are new or very recent, so your own knowledge is likely missing or out of date: search the web for each one (one search can cover two films), then answer from what you found.${soon.length ? `\n\nNot yet open (or just opening) in US theaters. For each, its ${PITCH}\n${soon.map((t) => `- ${t}`).join('\n')}` : ''}${now.length ? `\n\nPlaying now: for each, its main genres (one or two, e.g. "Drama, thriller") and original language.\n${now.map((t) => `- ${t}`).join('\n')}` : ''}\n\nNever guess: leave a field empty if you can't find it.\n\nReply with only this JSON, no other text:\n{"movies":[{"title":"","genre":"","lang":"","pitch":""}]}`;
+  return `Today is ${today}.\n\nFill in what's missing about these films. They are new or very recent, so your own knowledge is likely missing or out of date: search the web for each one (one search can cover two films), then answer from what you found.${soon.length ? `\n\nNot yet open (or just opening) in US theaters. For each, its ${PITCH}\n${soon.map((t) => `- ${t}`).join('\n')}` : ''}${now.length ? `\n\nPlaying now: for each, its main genres (one or two, e.g. "Drama, thriller"), original language, and its ${PITCH}\n${now.map((t) => `- ${t}`).join('\n')}` : ''}\n\nNever guess: leave a field empty if you can't find it.\n\nReply with only this JSON, no other text:\n{"movies":[{"title":"","genre":"","lang":"","pitch":""}]}`;
 }
 // Films already researched (facts kept from earlier lookups) only need the
 // pitch written: no web search, so it costs about a cent.
 function composePrompt(films) {
-  return `For each of these films coming to US theaters, write its ${PITCH}\n\nWhat earlier research found (use it with what you know; leave the pitch empty if it's too thin to say anything useful):\n${films.map((f) => JSON.stringify(f)).join('\n')}\n\nReply with only this JSON, no other text:\n{"movies":[{"title":"","pitch":""}]}`;
+  return `For each of these films in or coming to US theaters, write its ${PITCH} Leave it empty for a film you don't actually know.\n\nWhat earlier research found (use it with what you know; "earlierPitch" was written to a looser brief: tighten it, don't copy it; leave the pitch empty if there's nothing useful beyond the title):\n${films.map((f) => JSON.stringify(f)).join('\n')}\n\nReply with only this JSON, no other text:\n{"movies":[{"title":"","pitch":""}]}`;
 }
 const FACT_KEYS = ['premise', 'studio', 'director', 'stars', 'basis', 'buzz'];
 async function runCompose(env, info, cat, now) {
   const nowT = new Set((cat.now || []).map((x) => x.title));
   const soonT = new Set([...(cat.soon || []).map((x) => x.title), ...(info.soon || []).map((x) => x.title)].filter((t) => !nowT.has(t)));
-  const todo = Object.entries(info.movies || {}).filter(([t, m]) => soonT.has(t) && !m.pitch && !m.composed && FACT_KEYS.some((k) => m[k] && m[k].length)).slice(0, 40);
+  // Coming films with research, and playing films (well-known ones Claude can
+  // pitch from what it knows; it leaves the rest empty for the search pass).
+  const todo = Object.entries(info.movies || {}).filter(([t, m]) => m.pitchV !== PITCH_V && m.composed !== PITCH_V
+    && ((soonT.has(t) && (m.pitch || FACT_KEYS.some((k) => m[k] && m[k].length))) || nowT.has(t))).slice(0, 60);
   if (!todo.length) return false;
-  todo.forEach(([t]) => { info.movies[t] = { ...info.movies[t], composed: now }; }); // once per film
-  const facts = todo.map(([t, m]) => ({ title: t, ...Object.fromEntries(FACT_KEYS.filter((k) => m[k] && m[k].length).map((k) => [k, m[k]])) }));
+  todo.forEach(([t]) => { info.movies[t] = { ...info.movies[t], composed: PITCH_V }; }); // once per film and brief
+  const facts = todo.map(([t, m]) => ({ title: t, ...(nowT.has(t) ? { playing: true, genre: m.genre || undefined } : {}),
+    ...Object.fromEntries(FACT_KEYS.filter((k) => m[k] && m[k].length).map((k) => [k, m[k]])), ...(m.pitch ? { earlierPitch: m.pitch } : {}) }));
   const meta = {};
-  try { info.composeFound = mergeFill(info, await askSearch(env, composePrompt(facts), 0, meta), now); delete info.composeError; } catch (e) { info.composeError = String(e.message || e).slice(0, 120); }
+  try {
+    // The written pitch replaces the old one; an empty one means nothing beyond the title is worth saying.
+    const j = extractJson(await askSearch(env, composePrompt(facts), 0, meta));
+    info.composeFound = 0;
+    (j.movies || []).forEach((r) => {
+      const t = r && typeof r.title === 'string' && todo.map(([k]) => k).find((k) => sameTitle(k, r.title));
+      if (!t) return;
+      const pitch = details({ pitch: r.pitch }).pitch || '';
+      info.movies[t] = { ...info.movies[t], pitch, pitchV: PITCH_V, at: now };
+      info.composeFound++;
+    });
+    delete info.composeError;
+  } catch (e) { info.composeError = String(e.message || e).slice(0, 120); }
   info.composeRun = { asked: todo.length, ...meta };
   return true;
 }
@@ -181,7 +198,7 @@ function mergeFill(info, text, now) {
     const add = { genre: line(m.genre, 40), lang: line(m.lang, 30), ...d };
     const gained = Object.keys(add).filter((k) => add[k] && add[k].length && !(old[k] && old[k].length));
     if (!gained.length) return;
-    info.movies[t] = { ...old, ...Object.fromEntries(gained.map((k) => [k, add[k]])), at: now };
+    info.movies[t] = { ...old, ...Object.fromEntries(gained.map((k) => [k, add[k]])), ...(gained.includes('pitch') ? { pitchV: PITCH_V } : {}), at: now };
     found++;
   });
   return found;
@@ -196,7 +213,10 @@ function gaps(info, cat, now = Date.now()) {
   const nowT = [...new Set((cat.now || []).map((x) => x.title))];
   const soonT = [...new Set([...(cat.soon || []).map((x) => x.title), ...(info.soon || []).map((x) => x.title)])].filter((t) => !nowT.includes(t));
   const known = (t) => FACT_KEYS.some((k) => has(t, k)); // researched before: the pitch is written without a search
-  return { soon: soonT.filter((t) => !has(t, 'pitch') && !known(t) && due(t)).slice(0, 30), now: nowT.filter((t) => !has(t, 'genre') && due(t)).slice(0, 7) };
+  const pitched = (t) => has(t, 'pitch') || ((info.movies || {})[t] || {}).pitchV === PITCH_V;
+  const composed = (t) => ((info.movies || {})[t] || {}).composed === PITCH_V;
+  return { soon: soonT.filter((t) => !pitched(t) && !known(t) && due(t)).slice(0, 30),
+    now: nowT.filter((t) => (!has(t, 'genre') || (!pitched(t) && composed(t))) && due(t)).slice(0, 14) };
 }
 async function runFill(env, info, cat, now) {
   const g = gaps(info, cat, now);
@@ -249,7 +269,8 @@ function parseInfo(text, prev, now) {
     const t = line(m.title, 150), old = movies[t] || {};
     movies[t] = { genre: line(m.genre || old.genre, 40), lang: line(m.lang || old.lang, 30),
       rt: Number.isFinite(m.rt) ? m.rt : (Number.isFinite(old.rt) ? old.rt : null), at: now, ...details(old), ...details(m),
-      ...(old.fillTries ? { fillTries: old.fillTries, fillAt: old.fillAt } : {}), ...(old.composed ? { composed: old.composed } : {}) }; // the daily lookup keeps the try counts
+      ...(old.fillTries ? { fillTries: old.fillTries, fillAt: old.fillAt } : {}), ...(old.composed ? { composed: old.composed } : {}),
+      ...(details(m).pitch ? { pitchV: PITCH_V } : old.pitchV ? { pitchV: old.pitchV } : {}) }; // the daily lookup keeps the try counts
   };
   (j.movies || []).forEach(put);
   (j.comingSoon || []).forEach(put);
@@ -332,6 +353,7 @@ async function runInfo(env, force = false, refill = false) {
   }
   await runFill(env, got, cat, now);
   await runCompose(env, got, cat, now);
+  got.fillTry = now; // the next gap search waits its 6 hours from here
   got.rev = now;
   await env.SEATSCOUT.put('shared:info', JSON.stringify(got));
   return got;
