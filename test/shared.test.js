@@ -230,3 +230,28 @@ test('between lookups, gaps are filled: synopses of coming films, genres of play
   await worker.fetch(req('/shared/info', { method: 'POST', owner: OWNER }), e);
   assert.strictEqual(prompts.length, 1);
 });
+
+test('many coming films are filled in batches; titles match without punctuation; the owner can refill now', async () => {
+  const prompts = [];
+  const { worker } = load(async (url, init) => {
+    const p = JSON.parse(init.body).messages[0].content; prompts.push(p);
+    const asked = [...p.matchAll(/^- (.+)$/gm)].map((m) => m[1]);
+    return claudeReply(JSON.stringify({ movies: asked.map((t) => (t === 'Behemoth!' ? { title: 'Behemoth', genre: 'Horror' } : { title: t, premise: `About ${t}.` })) }))();
+  });
+  const e = env();
+  const now = Date.now();
+  const soon = Array.from({ length: 23 }, (_, i) => ({ title: `Film ${i}` }));
+  e.kv.set('shared:catalog', JSON.stringify({ at: now, now: [{ title: 'Behemoth!' }], soon }));
+  e.kv.set('shared:info', JSON.stringify({ v: 3, at: now - 3600000, lastTry: now - 3600000, fillTry: now - 3600000, movies: { 'Behemoth!': { genre: '', lang: '', rt: 79, at: now } }, soon: [] }));
+  await worker.fetch(req('/shared/info', { method: 'POST', owner: OWNER }), e);
+  assert.strictEqual(prompts.length, 0, 'waits 6 hours between fills');
+  const r = (await (await worker.fetch(new Request('https://w.example/shared/info', { method: 'POST', headers: { 'x-seat-scout-owner': OWNER, 'x-seat-scout-refill': 'yes', 'cf-connecting-ip': '1.2.3.4' } }), e)).json()).info;
+  assert.strictEqual(prompts.length, 3, '10 + 10 + 3');
+  assert.strictEqual(r.movies['Film 22'].premise, 'About Film 22.');
+  assert.strictEqual(r.movies['Behemoth!'].genre, 'Horror');
+  assert.strictEqual(r.fillFound, 24);
+  // Someone without the owner code can't force one.
+  const n = prompts.length;
+  await worker.fetch(new Request('https://w.example/shared/info', { method: 'POST', headers: { 'x-seat-scout-refill': 'yes', 'cf-connecting-ip': '5.6.7.8' } }), e);
+  assert.strictEqual(prompts.length, n);
+});
