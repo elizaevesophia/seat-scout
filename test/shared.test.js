@@ -8,7 +8,10 @@ const fs = require('fs');
 const path = require('path');
 
 const src = fs.readFileSync(path.join(__dirname, '..', 'proxy-worker.js'), 'utf8').replace('export default', 'const worker =');
-const load = (fetchImpl) => new Function('fetch', `${src}\nreturn { worker, cleanCatalog, parseInfo };`)(fetchImpl);
+// Pitch-writing calls (no web search) get an empty answer unless a test asks
+// to see them, so the other tests count only the lookups they're about.
+const load = (fetchImpl, { compose = false } = {}) => new Function('fetch', `${src}\nreturn { worker, cleanCatalog, parseInfo };`)(
+  compose || !fetchImpl ? fetchImpl : async (url, init) => (/^For each of these films/.test(String((JSON.parse(init.body).messages || [{}])[0].content)) ? claudeReply('{"movies":[]}')() : fetchImpl(url, init)));
 
 const OWNER = 'owner-secret-123456';
 function env() {
@@ -129,7 +132,7 @@ test('the daily lookup runs once, is kept, and is counted', async () => {
   assert.strictEqual(calls, 1);
   assert.strictEqual(r.info.movies.Behemoth.rt, 88);
   const usage = JSON.parse(e.kv.get(`usage:shared:${new Date().toISOString().slice(0, 7)}`));
-  assert.ok(usage.usd > 0.03 && usage.calls === 1);
+  assert.ok(usage.usd > 0.03 && usage.calls === 2, 'the lookup, then writing the pitch (no search)');
 });
 
 test('a failed lookup keeps the old facts and waits before retrying', async () => {
@@ -206,7 +209,7 @@ test('between lookups: unknown films are searched, researched ones just get a pi
     const b = JSON.parse(init.body); const p = b.messages[0].content; calls.push({ p, search: !!b.tools });
     const asked = [...p.matchAll(/^- (.+)$/gm)].map((m) => m[1]).concat([...p.matchAll(/"title":"([^"]+)"/g)].map((m) => m[1]));
     return claudeReply(JSON.stringify({ movies: asked.map((t) => (t === 'The Debut' ? { title: 'the debut', genre: 'Drama', lang: 'English' } : { title: t, pitch: `Pitch for ${t}.` })).concat([{ title: 'Not Asked', pitch: 'x' }]) }))();
-  });
+  }, { compose: true });
   const e = env();
   const now = Date.now();
   e.kv.set('shared:catalog', JSON.stringify({ at: now, now: [{ title: 'Behemoth' }, { title: 'The Debut' }], soon: [{ title: 'Pendulum' }] }));
@@ -219,7 +222,8 @@ test('between lookups: unknown films are searched, researched ones just get a pi
   assert.match(searched, /- The Debut/, 'genre: searched');
   assert.doesNotMatch(searched, /Pendulum/, 'researched before: no search');
   assert.match(written, /"title":"Pendulum".*Joseph Gordon-Levitt/, 'its facts go to the writer');
-  assert.doesNotMatch(searched + written, /Behemoth/, 'nothing missing');
+  assert.doesNotMatch(searched, /Behemoth/, 'has a genre: not searched');
+  assert.match(written, /"title":"Behemoth","playing":true/, 'playing films get a pitch written from what Claude knows');
   assert.strictEqual(r.movies.Pendulum.pitch, 'Pitch for Pendulum.');
   assert.strictEqual(r.movies.Lice.pitch, 'Pitch for Lice.');
   assert.strictEqual(r.movies['The Debut'].genre, 'Drama');
