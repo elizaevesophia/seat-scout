@@ -12,18 +12,18 @@ const LS = 'amc-lincoln-square-13';
 
 test('a downtown-only plan still checks Lincoln Square, last', () => {
   const day = { theaters: ['amc-village-7', 'amc-19th-st-east-6', 'amc-kips-bay-15', 'amc-empire-25', 'amc-34th-street-14'] };
-  assert.deepStrictEqual(dayTheaters({ theatersOut: [] }, day), [...day.theaters, LS]);
+  assert.deepStrictEqual(dayTheaters(day), [...day.theaters, LS]);
 });
 
 test('the plan’s own place for it is kept, without a repeat', () => {
   const day = { theaters: [LS, 'amc-empire-25'] };
-  assert.deepStrictEqual(dayTheaters({ theatersOut: [] }, day), day.theaters);
+  assert.deepStrictEqual(dayTheaters(day), day.theaters);
 });
 
 test('ruled out by the user: stays out', () => {
-  assert.deepStrictEqual(dayTheaters({ theatersOut: [LS] }, { theaters: ['amc-kips-bay-15'] }), ['amc-kips-bay-15']);
+  assert.deepStrictEqual(dayTheaters({ theaters: ['amc-kips-bay-15'], theatersOut: [LS] }), ['amc-kips-bay-15']);
 });
 
 test('a plan saved before theatersOut existed still works', () => {
-  assert.deepStrictEqual(dayTheaters({}, { theaters: ['amc-village-7'] }), ['amc-village-7', LS]);
+  assert.deepStrictEqual(dayTheaters({ theaters: ['amc-village-7'] }), ['amc-village-7', LS]);
 });
