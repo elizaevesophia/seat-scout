@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.77';
+const VERSION = '1.79';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -51,6 +51,15 @@ const THEATERS = [
   { slug: 'amc-19th-st-east-6', name: 'AMC 19th St. East 6' },
   { slug: 'amc-village-7', name: 'AMC Village 7' },
 ];
+// Read on every search, however far from the day's plans: it carries nearly
+// every release and has the best screens, so leaving it out hides real options.
+const ALWAYS_CHECK = ['amc-lincoln-square-13'];
+// The plan's theaters for a day, plus the always-checked ones it left out. Those
+// go last (the least convenient place cost), and stay out if the user ruled them out.
+function dayTheaters(plan, day) {
+  const out = plan.theatersOut || [], listed = day.theaters || [];
+  return [...listed, ...ALWAYS_CHECK.filter((s) => !listed.includes(s) && !out.includes(s))];
+}
 // [format, pattern matched against a lowercased label]. "Standard" marks a
 // plain section, so a Dolby label above it stops applying.
 const FORMAT_RULES = [
@@ -2147,7 +2156,7 @@ const TIME_BANDS = (description) => ({
 });
 const PLAN_SCHEMA = {
   type: 'object', additionalProperties: false,
-  required: ['askUser', 'movie', 'aliases', 'groupSize', 'runtimeMinutes', 'dolby', 'format', 'priority', 'calendar', 'weekdayTimes', 'weekendTimes', 'frontRows', 'frontRowsOut', 'depth', 'readBack', 'days', 'summary'],
+  required: ['askUser', 'movie', 'aliases', 'groupSize', 'runtimeMinutes', 'dolby', 'format', 'priority', 'calendar', 'weekdayTimes', 'weekendTimes', 'frontRows', 'frontRowsOut', 'depth', 'theatersOut', 'readBack', 'days', 'summary'],
   properties: {
     askUser: { type: 'string', description: 'Empty, unless the request cannot be acted on at all (e.g. no movie named). Then one short question.' },
     movie: { type: 'string', description: 'The official title as AMC would list it, as best you know it, e.g. "Behemoth!" for "behemoth", "Avengers: Doomsday" for "avengers".' },
@@ -2163,6 +2172,7 @@ const PLAN_SCHEMA = {
     frontRows: { type: 'string', enum: ['never', 'stretch', 'fine'], description: 'Seats in the front 30% of rows: never (ordinary rule), stretch (allowed, ranked below comparable seats further back), fine (the user likes it closer).' },
     frontRowsOut: { type: 'integer', description: 'Front rows the user ruled out in words ("not the first two rows" = 2), always excluded. 0 if they said nothing.' },
     depth: { type: 'string', enum: ['enough', 'wide', 'all'], description: 'enough: stop at good options on 3 days. wide: read more, show every seat map ranked. all: read every showtime at a time they would go, no guessing.' },
+    theatersOut: { type: 'array', items: { type: 'string', enum: THEATERS.map((t) => t.slug) }, description: 'Theaters the user ruled out, now or in the saved preferences. If they asked for only certain theaters, every other one. Never for distance or convenience: that is only a matter of order. Usually empty.' },
     readBack: { type: 'array', items: { type: 'string' }, description: '2-4 assumptions that shape this search most, each with its reason, at most 14 words each, so the user can correct them.' },
     summary: { type: 'string', description: 'Two short sentences. First, how you read their timeframe as exact dates, with weekdays, and which of those days the calendar rules out and why. Then what you will check. E.g. "Next week = Mon 12/21 to Sun 12/27. Mon-Tue you\'re away, Wed you land at 3:48 with Dinner? at 7:30. Checking Dolby Wed 12/23 to Sun 12/27."' },
     days: {
@@ -2186,7 +2196,7 @@ const PLAN_SCHEMA = {
               },
             },
           },
-          theaters: { type: 'array', items: { type: 'string', enum: THEATERS.map((t) => t.slug) }, description: 'Theaters worth checking that day, most convenient first.' },
+          theaters: { type: 'array', items: { type: 'string', enum: THEATERS.map((t) => t.slug) }, description: 'Theaters to check that day, most convenient first. One left out is never read, so an out-of-the-way theater goes last rather than missing. Always include amc-lincoln-square-13 unless it is in theatersOut.' },
           why: { type: 'string', description: 'What makes the day good or tight, briefly.' },
         },
       },
@@ -2586,6 +2596,7 @@ async function search(trigger = 'unknown') {
       await draw();
       return;
     }
+    for (const d of plan.days || []) d.theaters = dayTheaters(plan, d);
     // The user asked not to use the calendar (however they put it): enforced
     // here, so nothing calendar-based can creep back in.
     const ignoreCalendar = calendarOn && plan.calendar === 'ignore';
@@ -2945,7 +2956,7 @@ async function search(trigger = 'unknown') {
     turn.answer = { headline: answer.headline, note: answer.note, options: state.options.map(optText),
       ranked: (state.ranked || []).slice(0, 12).map((r) => r.t) };
     // What this search assumed, so a follow-up keeps it unless the user changes it.
-    turn.planned = { priority: plan.priority, calendar: plan.calendar, weekdayTimes: plan.weekdayTimes, weekendTimes: plan.weekendTimes, frontRows: plan.frontRows, frontRowsOut: plan.frontRowsOut, format: plan.format, groupSize: plan.groupSize, depth, readBack: plan.readBack };
+    turn.planned = { priority: plan.priority, calendar: plan.calendar, weekdayTimes: plan.weekdayTimes, weekendTimes: plan.weekendTimes, frontRows: plan.frontRows, frontRowsOut: plan.frontRowsOut, format: plan.format, groupSize: plan.groupSize, depth, theatersOut: plan.theatersOut, readBack: plan.readBack };
     const foundAny = listings.reduce((n, l) => n + (l.found || 0), 0);
     const facts = {
       movie: cache.title || plan.movie, found: foundAny,
