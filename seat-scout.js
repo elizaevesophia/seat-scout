@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.79';
+const VERSION = '1.80';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -1275,16 +1275,22 @@ function toggleShare(i) {
   state.shareSel = [...sel].sort((a, b) => a - b);
   return draw();
 }
-// The to-watch list as plain text for a message: what's playing first, then
-// what's coming, each with its opening date and the one-line pitch.
-function watchShareText() {
-  const rows = loadWatch().map((w) => {
-    const cat = catalogInfo(w.title), i = infoFor(w.title) || {};
-    const when = watchLine(w, Date.now(), cat);
-    const pitch = i.pitch || (i.pitchV ? '' : i.premise || '');
-    return { playing: !!(cat && cat.now), line: [`• ${w.title}`, cat && cat.now ? 'in theaters' : when].filter(Boolean).join(' — ') + (pitch ? `\n  ${pitch}` : '') };
-  });
-  return ['Movies I want to see:', ...rows.filter((r) => r.playing), ...rows.filter((r) => !r.playing)].map((r) => r.line || r).join('\n');
+// The to-watch list as plain text for a message: just titles, under "In theaters
+// now" and "Coming soon" (with opening dates). No synopses: they made it too long.
+function watchShareText(list = loadWatch(), info = catalogInfo, now = Date.now()) {
+  const on = [], soon = [], other = [];
+  for (const w of list) {
+    const cat = info(w.title) || {};
+    // Not the user's own booking: that's their calendar, not the recipient's business.
+    const line = watchLine({ ...w, booked: '' }, now, cat);
+    const seen = w.playing && now - w.playing.at < 14 * 86400000;
+    if (cat.now || (!line && (seen || cat.release))) on.push(`• ${w.title}`);
+    else if (line) soon.push({ day: seen ? w.playing.day : cat.release || '9999', t: `• ${w.title}${line.startsWith('Opens ') ? ` (${line.slice(6)})` : ''}` });
+    else other.push(`• ${w.title}`);
+  }
+  soon.sort((a, b) => a.day.localeCompare(b.day));
+  return [['In theaters now', on], ['Coming soon', soon.map((x) => x.t)], ['Also on my list', other]]
+    .filter(([, rows]) => rows.length).map(([head, rows]) => [head, ...rows].join('\n')).join('\n\n');
 }
 async function shareWatch() {
   if (!loadWatch().length) return;
