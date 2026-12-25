@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.81';
+const VERSION = '1.82';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -235,6 +235,31 @@ function endOf(startHHMM, runtimeMin) {
   const t = mins(startHHMM) + PREVIEWS_MIN + runtimeMin;
   return prettyTime(`${pad(Math.floor(t / 60) % 24)}:${pad(t % 60)}`);
 }
+// ---- runtime begin ----
+// AMC's own runtime for a film, in minutes, or 0: from any theater listing that
+// showed it, else from AMC's movie lists. Titles must match exactly here: a
+// near match ("Dune" for "Dune: Part Three") would give another film's length.
+function amcRuntime(movie, slug, listings, catalogs) {
+  for (const g of listings) {
+    const m = slug && parseRuntime((g.runtimes || {})[slug]);
+    if (m) return m;
+  }
+  const want = watchNorm(movie);
+  for (const c of catalogs) {
+    for (const x of [...((c && c.now) || []), ...((c && c.soon) || [])]) {
+      const m = want && watchNorm(x.title) === want && parseRuntime(x.runtime);
+      if (m) return m;
+    }
+  }
+  return 0;
+}
+// The calendar block for a showing: listed start through trailers and the film.
+function calendarBlock(start, runtimeMin, exact) {
+  const length = `${Math.floor(runtimeMin / 60)}h ${runtimeMin % 60}m`;
+  return { end: new Date(start.getTime() + (PREVIEWS_MIN + runtimeMin) * 60000),
+    how: `${PREVIEWS_MIN} min of trailers + ${length} movie${exact ? '' : ' (estimated: AMC’s runtime wasn’t available)'}` };
+}
+// ---- runtime end ----
 function dateAt(day, hhmm) {
   const [y, mo, d] = day.split('-').map(Number);
   const [h, mi] = hhmm.split(':').map(Number);
@@ -1423,15 +1448,24 @@ async function addToCalendar(i) {
   const p = picks[i];
   if (!p || state.options[i].added) return;
   try {
+    // A runtime that was only an estimate is looked up once more before saving.
+    let exact = p.runtimeFrom === 'AMC';
+    if (!exact) {
+      const look = (catalogs) => amcRuntime(p.movie, p.slug, Object.values(cache.showtimes || {}), catalogs);
+      const found = look([loadCatalog()]) || look([((await fetchShared()) || {}).catalog]);
+      if (found) { Object.assign(p, { runtime: found, runtimeFrom: 'AMC' }); state.options[i].out = endOf(hm(p.start), found); exact = true; }
+    }
+    const block = calendarBlock(p.start, p.runtime || 120, exact);
     const ev = new CalendarEvent();
     ev.title = p.movie;
     ev.location = p.theater;
     ev.startDate = p.start;
-    ev.endDate = new Date(p.start.getTime() + (PREVIEWS_MIN + (p.runtime || 120)) * 60000);
-    ev.notes = `Listed start ${prettyTime(hm(p.start))} (film ~${PREVIEWS_MIN} min later). ${optText(state.options[i])}\n${p.url}`;
+    ev.endDate = block.end;
+    ev.notes = `Listed start ${prettyTime(hm(p.start))} (film ~${PREVIEWS_MIN} min later). Blocked: ${block.how}. ${optText(state.options[i])}\n${p.url}`;
     ev.calendar = await Calendar.defaultForEvents();
     ev.save();
     state.options[i].added = true;
+    if (!exact) state.note = `Added, but the end time is a guess: AMC’s runtime for ${p.movie} wasn’t available.`;
     const list = loadWatch(), wi = watchFind(list, p.movie);
     if (wi >= 0) { list[wi] = { ...list[wi], booked: `${p.start.getMonth() + 1}/${p.start.getDate()}` }; saveWatch(list); }
   } catch (e) {
@@ -2755,9 +2789,10 @@ async function search(trigger = 'unknown') {
       const a = seatsRead.error ? null : analyze(seatsRead.seats, plan.groupSize || 1, { ...front, immersive: /imax|70\s*mm/i.test(`${(c.formats || []).join(' ')} ${c.section || ''} ${plan.format || ''}`) });
       // Named, because maps in a batch finish in any order.
       report.steps.push({ seatmap: c.id, show: `${c.label} ${prettyTime(c.start)} ${short(c.theater)}${c.avail ? ` (AMC: ${c.avail})` : ''}`, s: sinceSearch(), seats: seatsRead.seats ? seatsRead.seats.length : 0, open: a ? a.openUsable : undefined, furthestOpenBack: a ? a.furthestOpenBack : undefined, grade: a ? a.grade : undefined, error: seatsRead.error });
-      // End time is computed, not guessed: AMC's listed runtime (or the
-      // plan's estimate) plus ~25 minutes of trailers after the listed start.
-      const pageRt = parseRuntime(c.runtimeText);
+      // End time is computed, not guessed: AMC's runtime (this listing, another
+      // theater's, or its movie lists; the plan's estimate only if none has it)
+      // plus ~25 minutes of trailers after the listed start.
+      const pageRt = parseRuntime(c.runtimeText) || amcRuntime(c.movie, c.slug, Object.values(cache.showtimes || {}), [loadCatalog()]);
       const rt = pageRt || plan.runtimeMinutes || 120;
       scanned.push({
         showtimeId: c.id, day: `${c.label} (${c.day})`, listedStart: prettyTime(c.start), theater: c.theater.name,
@@ -2765,7 +2800,7 @@ async function search(trigger = 'unknown') {
         value: a && a.best && a.best.length ? valueOf(a.best[0].score, c.cost, a.best[0].grade) : null, runtimeMinutes: rt, runtimeFrom: pageRt ? 'AMC' : 'estimate',
         endsAt: endOf(c.start, rt), _end: { text: endOf(c.start, rt), estimated: !pageRt },
         seats: a || { error: seatsRead.error || 'could not read seats' },
-        _pick: { movie: c.movie, theater: c.theater.name, start: dateAt(c.day, c.start), runtime: rt, url: `${BASE}/showtimes/${c.id}/seats` },
+        _pick: { movie: c.movie, theater: c.theater.name, start: dateAt(c.day, c.start), slug: c.slug, runtime: rt, runtimeFrom: pageRt ? 'AMC' : 'estimate', url: `${BASE}/showtimes/${c.id}/seats` },
         _c: c, _at: (cache.seats[c.id] || {}).at || Date.now(), _day: c.day, _start: c.start, _theater: c.theater.slug, _room: roomOf(c), _seatCount: seatsRead.seats ? seatsRead.seats.length : 0, // _q: how open the room was for this search: 0 = nothing usable, low = only Poor seats (e.g. the front rows), up to 1 = great seats.
         _q: a && a.best && a.best.length ? (a.best[0].grade === 'Poor' ? 0.15 : 0.5 + a.best[0].score / 2) : 0, _cost: c.cost,
         _seat: a && a.best && a.best.length ? a.best[0].score - (GRADE_COST[a.best[0].grade] || 0) : null, _parts: c._parts || { time: 0, day: 0, place: 0 },
