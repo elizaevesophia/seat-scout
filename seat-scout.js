@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.82';
+const VERSION = '1.83';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -650,7 +650,7 @@ async function readTheaterFilms(tries) {
       if (day < f.first) f.first = day;
       into.set(x.slug, f);
     });
-  }).catch((e) => t.failed.push(`${th.slug} ${day}: ${String(e.message || e).slice(0, 60)}`))));
+  }, true).catch((e) => t.failed.push(`${th.slug} ${day}: ${String(e.message || e).slice(0, 60)}`))));
   const now_ = [...nowFilms.values()].map(({ first, ...f }) => f);
   const soon = [...later.values()].filter((f) => !nowFilms.has(f.slug)).map(({ first, ...f }) => ({ ...f, release: first, onSale: true }));
   Object.assign(t, { now: now_.length, soon: soon.length });
@@ -685,7 +685,7 @@ async function refreshCatalog(force = false, skipShared = false) {
     }
     const tries = [];
     let got = { now: [], soon: [] }, err = '';
-    try { got = await withPage((wv) => readCatalogPages(wv, tries)); } catch (e) { err = String(e.message || e); }
+    try { got = await withPage((wv) => readCatalogPages(wv, tries), true); } catch (e) { err = String(e.message || e); }
     if (!/bot check/.test(err)) {
       try {
         const th = await readTheaterFilms(tries);
@@ -1734,11 +1734,16 @@ async function readCalendar() {
 // A few hidden browsers work side by side, so pages load in parallel.
 const POOL_SIZE = 3;
 const freePages = Array.from({ length: POOL_SIZE }, () => new WebView());
-const waitingForPage = [];
-async function withPage(fn) {
-  const wv = freePages.pop() || (await new Promise((r) => waitingForPage.push(r)));
+// ---- pages begin ----
+const waitingForPage = [], waitingLow = [];
+let searchLoading = 0; // the search attempt loading pages right now, 0 when none
+// `low`: background work (the daily movie lists). It starts only when no search
+// is loading pages, so a search never queues behind it.
+async function withPage(fn, low = false) {
+  const wait = () => new Promise((r) => (low ? waitingLow : waitingForPage).push(r));
+  const wv = (low && searchLoading ? null : freePages.pop()) || (await wait());
   try { return await fn(wv); } finally {
-    const next = waitingForPage.shift();
+    const next = waitingForPage.shift() || (searchLoading ? null : waitingLow.shift());
     if (next) next(wv);
     else {
       freePages.push(wv);
@@ -1748,6 +1753,12 @@ async function withPage(fn) {
     }
   }
 }
+function searchPagesDone(mine) {
+  if (searchLoading !== mine) return; // a newer attempt is loading
+  searchLoading = 0;
+  while (waitingLow.length && freePages.length) waitingLow.shift()(freePages.pop());
+}
+// ---- pages end ----
 
 // Pages are read with quick one-shot checks driven from here, not timers inside
 // the page: a hidden page's own timers can stall, which left a read hanging.
@@ -1845,27 +1856,14 @@ function noteFormats(slug, showtimes) {
   } catch (e) { /* not worth stopping for */ }
 }
 
-async function getShowtimes(wv, theater, day) {
-  const url = `${BASE}/movie-theatres/${MARKET}/${theater.slug}/showtimes/all/${day}/${theater.slug}/all`;
-  const rec = amcRecord('listing', `${theater.slug} ${day}`);
-  try { return await readShowtimes(wv, theater, url, rec); } catch (e) {
-    amcDone(rec, /bot check/.test(String(e)) ? 'bot check' : `error: ${String(e.message || e).slice(0, 100)}`);
-    throw e;
-  }
-}
-async function readShowtimes(wv, theater, url, rec) {
-  await openPage(wv, url, rec);
-  // Read the page top to bottom, the way a person does: a movie's title comes
-  // first, then its format sections ("Dolby Cinema at AMC", "Digital", ...),
-  // each followed by its showtimes. Every showtime belongs to the movie and the
-  // format label seen most recently above it. Labels may be text, image alt
-  // text, or an icon's accessible name, in any capitalization.
-  const waitBegan = Date.now();
-  const ready = await waitUntil(wv, `document.querySelectorAll('a[href*="/showtimes/"]').length > 0 || /attention required|just a moment|access denied|forbidden/i.test(document.title) || /no showtimes (have been announced|found|available|scheduled)/i.test((document.body && document.body.innerText) || '')`, 10000);
-  Object.assign(rec, { readySecs: secs(Date.now() - waitBegan), ready });
-  await sleep(800);
-  const r = await pageEval(wv, `(function () {
+// ---- listing begin ----
+// Runs inside AMC's page. Without `only`: a theater's page, every movie on it.
+// With `only` ({ slug, movie, names, slugs }): one movie's page, where the
+// showtimes are grouped by theater.
+function listingScript(only = null) {
+  return `(function () {
     var FORMATS = ${JSON.stringify(FORMAT_RULES)};
+    var ONLY = ${JSON.stringify(only)};
     function fmtOf(text) {
       var low = String(text || '').toLowerCase().trim(), out = [];
       FORMATS.forEach(function (f) { if (new RegExp(f[1]).test(low)) out.push(f[0]); });
@@ -1876,26 +1874,41 @@ async function readShowtimes(wv, theater, url, rec) {
       ['alt', 'aria-label', 'title'].forEach(function (k) { var v = el.getAttribute && el.getAttribute(k); if (v) t += ' ' + v; });
       return t.trim();
     }
+    // Movie pages: the theater a heading (or a link to a theater's page) names,
+    // 'other' for one Seat Scout doesn't cover, '' if it isn't a theater.
+    function theaterOf(el, href) {
+      var m = /\\/movie-theatres\\/[^/?#]+\\/([a-z0-9-]+)/i.exec(href);
+      if (m) return ONLY.slugs.indexOf(m[1].toLowerCase()) >= 0 ? m[1].toLowerCase() : 'other';
+      if (el.children.length && !/^H[1-6]$/.test(el.tagName)) return '';
+      var t = String(el.children.length ? el.innerText : el.textContent || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+      if (ONLY.names[t]) return ONLY.names[t];
+      return /^amc .{2,50} \\d{1,2}$/.test(t) ? 'other' : '';
+    }
     function notStandard(list) { return list.filter(function (f) { return f !== 'Standard'; }); }
     function read() {
       var title = document.title;
       if (/attention required|just a moment|access denied|forbidden/i.test(title)) return { blocked: true, title: title };
       // A day AMC hasn't scheduled yet: nothing showing, and that's an answer, not a failure.
-      if (/no showtimes (have been announced|found|available|scheduled)/i.test((document.body && document.body.innerText) || '')) return { notAnnounced: true, title: title, showtimes: [], runtimes: {}, headings: [] };
+      if (!ONLY && /no showtimes (have been announced|found|available|scheduled)/i.test((document.body && document.body.innerText) || '')) return { notAnnounced: true, title: title, showtimes: [], runtimes: {}, headings: [] };
       var out = [], movies = {}, runtimes = {}, samples = [];
-      var curSlug = '', curMovie = '', curFmt = [], curLabel = '';
+      var curSlug = ONLY ? ONLY.slug : '', curMovie = ONLY ? ONLY.movie : '', curFmt = [], curLabel = '', curTheater = '', pages = {};
       var all = document.body.getElementsByTagName('*');
       for (var i = 0; i < all.length; i++) {
         var el = all[i];
         var href = el.tagName === 'A' ? (el.getAttribute('href') || '') : '';
         var mm = href ? /\\/movies\\/([^/?#]+)/.exec(href) : null;
-        if (mm) {
+        if (ONLY) {
+          var th = theaterOf(el, href);
+          if (th) { if (th !== curTheater) { curTheater = th; curFmt = []; curLabel = ''; } continue; }
+          if (mm && !/\\/showtimes\\/\\d+/.test(href)) continue;
+        } else if (mm) {
           var slug = mm[1].replace(/-\\d+$/, ''), name = (el.innerText || '').trim();
           // Generic link text ("Movie Info", "Trailer"...) is not a title.
           if (/^(movie info|more info|details|trailer|watch trailer|buy tickets|get tickets|see all)$/i.test(name)) name = '';
           if (slug !== curSlug) { curSlug = slug; curFmt = []; curLabel = ''; curMovie = name || slug.replace(/-/g, ' '); }
           else if (name && curMovie === slug.replace(/-/g, ' ')) curMovie = name;
           movies[curSlug] = curMovie;
+          if (/-\\d+$/.test(mm[1])) { var pg = pages[curSlug] = pages[curSlug] || []; if (pg.indexOf(mm[1]) < 0) pg.push(mm[1]); }
           if (!runtimes[curSlug]) {
             for (var p = el, j = 0; j < 5 && p; j++, p = p.parentElement) {
               var txt = p.innerText || '';
@@ -1935,7 +1948,7 @@ async function readShowtimes(wv, theater, url, rec) {
           var avail = mSold ? 'Sold out' : mFull ? 'Nearly full' : '';
           var availWhy = hit ? nearText.slice(Math.max(0, hit.index - 25), hit.index + hit[0].length + 10).replace(/\\s+/g, ' ') : '';
           if (samples.length < 3) samples.push({ time: (el.innerText || '').trim().slice(0, 20), around: nearText.replace(/\\s+/g, ' ').slice(0, 200), avail: avail });
-          out.push({ id: sm[1], avail: avail, availWhy: availWhy, movie: curMovie, slug: curSlug, time: (el.innerText || el.getAttribute('aria-label') || '').trim(),
+          out.push({ id: sm[1], avail: avail, availWhy: availWhy, movie: curMovie, slug: curSlug, theater: curTheater || undefined, time: (el.innerText || el.getAttribute('aria-label') || '').trim(),
                      formats: own.length ? own : notStandard(curFmt), section: curLabel.slice(0, 60) });
           continue;
         }
@@ -1946,11 +1959,33 @@ async function readShowtimes(wv, theater, url, rec) {
       // A movie's title is only known once its title link is seen, so name every
       // showtime from the final map.
       out.forEach(function (s) { s.movie = movies[s.slug] || s.movie; });
-      return { title: title, showtimes: out, runtimes: runtimes, headings: names.slice(0, 60), samples: samples,
+      return { title: title, showtimes: out, runtimes: runtimes, pages: pages, headings: names.slice(0, 60), samples: samples,
                snippet: out.length ? '' : String((document.body && document.body.innerText) || '').replace(/\\s+/g, ' ').trim().slice(0, 120) };
     }
     try { return JSON.stringify(read()); } catch (e) { return JSON.stringify({ error: String(e) }); }
-  })()`);
+  })()`;
+}
+// ---- listing end ----
+async function getShowtimes(wv, theater, day) {
+  const url = `${BASE}/movie-theatres/${MARKET}/${theater.slug}/showtimes/all/${day}/${theater.slug}/all`;
+  const rec = amcRecord('listing', `${theater.slug} ${day}`);
+  try { return await readShowtimes(wv, theater, url, rec); } catch (e) {
+    amcDone(rec, /bot check/.test(String(e)) ? 'bot check' : `error: ${String(e.message || e).slice(0, 100)}`);
+    throw e;
+  }
+}
+async function readShowtimes(wv, theater, url, rec) {
+  await openPage(wv, url, rec);
+  // Read the page top to bottom, the way a person does: a movie's title comes
+  // first, then its format sections ("Dolby Cinema at AMC", "Digital", ...),
+  // each followed by its showtimes. Every showtime belongs to the movie and the
+  // format label seen most recently above it. Labels may be text, image alt
+  // text, or an icon's accessible name, in any capitalization.
+  const waitBegan = Date.now();
+  const ready = await waitUntil(wv, `document.querySelectorAll('a[href*="/showtimes/"]').length > 0 || /attention required|just a moment|access denied|forbidden/i.test(document.title) || /no showtimes (have been announced|found|available|scheduled)/i.test((document.body && document.body.innerText) || '')`, 10000);
+  Object.assign(rec, { readySecs: secs(Date.now() - waitBegan), ready });
+  await sleep(800);
+  const r = await pageEval(wv, listingScript());
   if (r.blocked) amcDone(rec, 'bot check', { title: String(r.title || '').slice(0, 60) });
   else if (r.notAnnounced) amcDone(rec, 'ok', { note: 'no showtimes announced' });
   else if (!(r.showtimes || []).length && !(r.headings || []).length) amcDone(rec, 'empty page', { title: String(r.title || '').slice(0, 60) });
@@ -1965,7 +2000,116 @@ async function readShowtimes(wv, theater, url, rec) {
     .filter((s) => s.start);
   noteFormats(theater.slug, showtimes);
   if (!report.labelSamples && (r.samples || []).length) report.labelSamples = r.samples; // what AMC's showtime buttons say, for checking label detection
-  return { showtimes, runtimes: r.runtimes || {}, headings: r.headings || [], error: r.error };
+  return { showtimes, runtimes: r.runtimes || {}, pages: r.pages || {}, headings: r.headings || [], error: r.error };
+}
+
+// ---------- one movie, every theater ----------
+// AMC's page for a movie lists its showtimes at every theater nearby: one page
+// a day instead of one per theater. It is only trusted where it has proved
+// itself: on the search's first day it must show exactly what the theaters' own
+// pages show, and on every later day it must agree with one theater's own page.
+// Anything it can't vouch for is read theater by theater, as before.
+// While it is being tried out it is used on the owner's phone only.
+const moviePageOn = () => !!ownerCode();
+const MOVIE_PAGE_FROM = 'amc-34th-street-14'; // central: AMC lists the theaters around the chosen one
+// AMC's address for a movie on a given day isn't documented: the first of these
+// that checks out is remembered.
+const MOVIE_PAGE_URLS = [
+  (id, day) => `${BASE}/movies/${id}/showtimes/${id}/${day}/${MOVIE_PAGE_FROM}/all`,
+  (id, day) => `${BASE}/movies/${id}/showtimes?date=${day}`,
+  (id, day) => `${BASE}/movies/${id}?date=${day}`,
+];
+const MOVIE_PAGE_RETRY_H = 24;
+const moviePagePath = () => { const fm = FileManager.local(); return fm.joinPath(fm.documentsDirectory(), 'seat-scout-movie-page.json'); };
+function loadMoviePage() { try { const fm = FileManager.local(); return fm.fileExists(moviePagePath()) ? JSON.parse(fm.readString(moviePagePath())) : {}; } catch (e) { return {}; } }
+function saveMoviePage(m) { try { FileManager.local().writeString(moviePagePath(), JSON.stringify(m)); } catch (e) { /* tried again next time */ } }
+// ---- movie page begin ----
+// The same showtimes in the same formats?
+function sameShows(a, b) {
+  const key = (xs) => xs.map((x) => `${x.id}:${[...(x.formats || [])].sort().join('/')}`).sort().join();
+  return key(a) === key(b);
+}
+// A movie page against the theaters' own pages for the same day.
+// truth: { theater: showtimes of the movie }. ok: shown exactly; bad: not.
+// A theater without the movie on either says nothing: it may just be out of range.
+function checkMoviePage(shows, truth) {
+  const ok = [], bad = [];
+  for (const [slug, own] of Object.entries(truth)) {
+    const mine = shows.filter((x) => x.theater === slug);
+    if (own.length || mine.length) (sameShows(own, mine) ? ok : bad).push(slug);
+  }
+  return { ok, bad };
+}
+// A later day: showtimes, none of them another day's (AMC ignored the date),
+// and the anchor theater's own page agrees.
+function dayProblem(shows, anchor, own, otherDayIds) {
+  if (!shows.length) return 'no showtimes on it';
+  if (shows.some((x) => otherDayIds.has(x.id))) return 'it shows another day';
+  if (!sameShows(own, shows.filter((x) => x.theater === anchor))) return `it disagrees with ${anchor}`;
+  return '';
+}
+// ---- movie page end ----
+async function getMoviePage(wv, page, day, form) {
+  const url = MOVIE_PAGE_URLS[form](page.id, day);
+  const rec = amcRecord('movie page', `${page.id} ${day}`);
+  try {
+    await openPage(wv, url, rec);
+    rec.ready = await waitUntil(wv, `[].some.call(document.querySelectorAll('a[href*="/showtimes/"]'), function (a) { return /\\/showtimes\\/\\d+/.test(a.getAttribute('href')); }) || /attention required|just a moment|access denied|forbidden/i.test(document.title)`, 6000);
+    // Theaters further down may only load once scrolled to.
+    await wv.evaluateJavaScript('window.scrollTo(0, document.body.scrollHeight); 1', false);
+    await sleep(800);
+    const names = {};
+    THEATERS.forEach((t) => { names[t.name.toLowerCase()] = t.slug; });
+    const r = await pageEval(wv, listingScript({ slug: page.slug, movie: page.movie, names, slugs: THEATERS.map((t) => t.slug) }));
+    if (r.blocked) throw new Error('AMC showed a bot check');
+    if (r.error) throw new Error(r.error);
+    const seen = {};
+    const shows = (r.showtimes || []).filter((x) => !seen[x.id] && (seen[x.id] = 1)).map((x) => ({ ...x, start: to24h(x.time) })).filter((x) => x.start);
+    amcDone(rec, shows.length ? 'ok' : 'empty', { showtimes: shows.length });
+    // For the debug report: what the page was, and how AMC itself links to other days.
+    let links = [];
+    if (!report.moviePageLinks) {
+      try { links = await pageEval(wv, `JSON.stringify([location.href].concat([].map.call(document.querySelectorAll('a[href]'), function (a) { return a.getAttribute('href'); }).filter(function (h) { return /\\d{4}-\\d{2}-\\d{2}|date=/.test(h); })).slice(0, 12))`); report.moviePageLinks = links; } catch (e) { /* just for the report */ }
+    }
+    return shows;
+  } catch (e) { amcDone(rec, /bot check/.test(String(e)) ? 'bot check' : `error: ${String(e.message || e).slice(0, 100)}`); throw e; }
+}
+// Every listing of the movie (AMC can have several, e.g. a 70mm one), one day.
+const moviePageCache = {};
+async function moviePageShows(pages, day, form, low = false) {
+  const all = await Promise.all(pages.map(async (p) => {
+    const k = `${p.id}|${day}|${form}`, kept = moviePageCache[k];
+    if (kept && Date.now() - kept.at < LISTINGS_FRESH_MIN * 60000) return kept.shows;
+    const shows = await shared(`M${k}`, () => withPage((wv) => getMoviePage(wv, p, day, form), low));
+    moviePageCache[k] = { shows, at: Date.now() };
+    return shows;
+  }));
+  return all.flat();
+}
+// Finds the address that works, checked against a day whose theaters were read.
+// Returns { form, covered } (theaters it can speak for) or null.
+async function proveMoviePage(pages, day, truth, low = false) {
+  const known = loadMoviePage(), log = report.moviePage = { pages: pages.map((p) => p.id), day, tries: [] };
+  const forms = known.form != null ? [known.form] : MOVIE_PAGE_URLS.map((_, i) => i);
+  for (const form of forms) {
+    const t = { form };
+    log.tries.push(t);
+    try {
+      const shows = await moviePageShows(pages, day, form, low);
+      const { ok, bad } = checkMoviePage(shows, truth);
+      Object.assign(t, { showtimes: shows.length, theaters: [...new Set(shows.map((x) => x.theater || '(none)'))], ok, bad });
+      if (bad.length) t.example = { theater: bad[0], own: truth[bad[0]].slice(0, 3).map((x) => [x.id, x.start, ...(x.formats || [])].join(' ')), here: shows.filter((x) => x.theater === bad[0]).slice(0, 3).map((x) => [x.id, x.start, ...(x.formats || [])].join(' ')) };
+      if (!ok.length) continue;
+      const covered = [...new Set([...(known.covered || []), ...ok])].filter((x) => !bad.includes(x));
+      saveMoviePage({ form, covered });
+      return { form, covered };
+    } catch (e) {
+      t.error = String(e.message || e).slice(0, 120);
+      if (/bot check/.test(t.error)) break;
+    }
+  }
+  saveMoviePage({ failedAt: Date.now() });
+  return null;
 }
 
 async function getSeats(wv, id) {
@@ -2726,6 +2870,45 @@ async function search(trigger = 'unknown') {
       }
     }
 
+    // After the first day: the movie's own page, where it has proved itself.
+    let route = null; // { form, covered, pages, dayIds }
+    const theatersOf = (day) => day.theaters.map((slug) => THEATERS.find((t) => t.slug === slug)).filter(Boolean);
+    const anchorOf = (theaters) => theaters.find((t) => ALWAYS_CHECK.includes(t.slug)) || theaters[0];
+    async function openRoute(day, theaters, results) {
+      if (!moviePageOn() || plan.days.length < 2) return;
+      const known = loadMoviePage();
+      if (known.failedAt && Date.now() - known.failedAt < MOVIE_PAGE_RETRY_H * 3600000) return;
+      const pages = [], truth = {}, dayIds = new Set();
+      results.forEach((g, i) => {
+        if (g.failed) return;
+        const own = truth[theaters[i].slug] = g.showtimes.filter(isMovie);
+        own.forEach((x) => { dayIds.add(x.id); ((g.pages || {})[x.slug] || []).forEach((id) => { if (!pages.some((p) => p.id === id)) pages.push({ id, slug: x.slug, movie: x.movie }); }); });
+      });
+      if (!pages.length || pages.length > 3) return;
+      const prove = proveMoviePage(pages, day.date, truth, known.form == null);
+      // The very first time, finding the address runs behind this search, not in its way.
+      const found = known.form == null ? (prove.catch(() => {}), null) : await prove.catch(() => null);
+      if (found) route = { ...found, pages, dayIds };
+    }
+    async function listingsForDay(day, theaters) {
+      const each = () => Promise.all(theaters.map((t) => listingsFor(day, t)));
+      if (!route) return each();
+      const anchor = anchorOf(theaters);
+      const [own, shows] = await Promise.all([listingsFor(day, anchor), moviePageShows(route.pages, day.date, route.form).catch((e) => ({ error: String(e.message || e) }))]);
+      const mine = own.failed ? [] : own.showtimes.filter(isMovie);
+      // A listing of this movie that wasn't there on the first day isn't on the pages read here.
+      const extra = mine.some((x) => !((own.pages || {})[x.slug] || []).every((id) => route.pages.some((p) => p.id === id)));
+      const why = shows.error || (own.failed ? `${anchor.slug} didn't load` : extra ? 'a new listing of the movie' : dayProblem(shows, anchor.slug, mine, route.dayIds));
+      report.steps.push({ day: day.date, moviePage: why ? `not used: ${why}` : `used, checked against ${anchor.slug}` });
+      if (why) return each();
+      return Promise.all(theaters.map((t) => {
+        if (t === anchor) return own;
+        if (!route.covered.includes(t.slug)) return listingsFor(day, t);
+        noteCoverage('theaterDays');
+        return { showtimes: shows.filter((x) => x.theater === t.slug), runtimes: route.runtimes, headings: [] };
+      }));
+    }
+
     // Title matching ignores case, accents and punctuation ("behemoth" finds
     // "Behemoth!"), against the official title, its aliases, or the title the
     // user turned out to mean.
@@ -2847,19 +3030,16 @@ async function search(trigger = 'unknown') {
       return { passes: pass, guessedFull: guessedFull.length };
     }
 
+    searchLoading = mine; // from here on, background page loads wait
     for (const [di, day] of plan.days.entries()) {
       const label = `${wk(dateAt(day.date, '12:00'))} ${day.date.slice(5).replace('-', '/')}`;
       const theaters = day.theaters.map((slug) => THEATERS.find((t) => t.slug === slug)).filter(Boolean);
 
       // 1. All of the day's theater listings at once.
       await step(`${label}: listings at ${theaters.map(short).join(', ')}…`);
-      const results = await Promise.all(theaters.map((t) => listingsFor(day, t)));
+      const results = await listingsForDay(day, theaters);
       phase(`listings ${day.date}`);
       live();
-      // Start loading the next day's listings while this day's seat maps are read.
-      const nextDay = plan.days[di + 1];
-      if (nextDay) nextDay.theaters.map((slug) => THEATERS.find((t) => t.slug === slug)).filter(Boolean)
-        .forEach((t) => listingsFor(nextDay, t, true).catch(() => {}));
       if (results.length && results.every((g) => g.failed)) {
         throw new Error(`Couldn't load AMC's listings for ${label} (${results[0].failed}).`);
       }
@@ -2890,6 +3070,22 @@ async function search(trigger = 'unknown') {
           phase('title matched');
         }
       }
+
+      // Start loading what comes next while this day is worked through: the
+      // movie's page and one theater for every day left, or else the next day's theaters.
+      if (di === 0) {
+        await openRoute(day, theaters, results);
+        live();
+        if (route) {
+          route.runtimes = Object.assign({}, ...results.map((g) => g.runtimes || {}));
+          for (const d of plan.days.slice(1)) {
+            listingsFor(d, anchorOf(theatersOf(d)), true).catch(() => {});
+            moviePageShows(route.pages, d.date, route.form).catch(() => {});
+            theatersOf(d).filter((t) => t !== anchorOf(theatersOf(d)) && !route.covered.includes(t.slug)).forEach((t) => listingsFor(d, t, true).catch(() => {}));
+          }
+        }
+      }
+      if (!route && plan.days[di + 1]) theatersOf(plan.days[di + 1]).forEach((t) => listingsFor(plan.days[di + 1], t, true).catch(() => {}));
 
       const candidates = [];
       results.forEach((got, ti) => {
@@ -2950,6 +3146,7 @@ async function search(trigger = 'unknown') {
       await step(`Re-checking the ${stale.length} best seat map${stale.length === 1 ? '' : 's'} so the seats are still open…`);
       for (let k = 0; k < stale.length; k += POOL_SIZE) { await Promise.all(stale.slice(k, k + POOL_SIZE).map((c) => readOne(c, PICK_FRESH_MIN))); live(); }
     }
+    searchPagesDone(mine);
     const notChecked = plan.days.map((d) => d.date).filter((d) => !checkedDays.includes(d));
     // What was really read, counted here and not left to Claude: shown on the
     // screen as is, so the app never implies it checked more than it did.
@@ -3056,7 +3253,7 @@ async function search(trigger = 'unknown') {
     });
     await draw();
     Pasteboard.copy(debugReport());
-  }
+  } finally { searchPagesDone(mine); }
 }
 
 // If the results screen can't draw, show the answer in plain alerts instead.
