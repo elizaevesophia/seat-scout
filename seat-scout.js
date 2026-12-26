@@ -3,7 +3,7 @@
 // are read right on this phone (no computer needed); Claude judges the options
 // against your preferences. It only looks at AMC: it never signs in or buys.
 
-const VERSION = '1.83';
+const VERSION = '1.84';
 const MODEL = 'claude-opus-5-5';
 // Friends without their own Anthropic key enter an invite code instead; their
 // requests then go through this server, which adds the key and keeps a monthly cap.
@@ -35,9 +35,11 @@ async function postShared(path, body) {
   if (j && j.type === 'error') throw new Error((j.error && j.error.message) || 'refused');
   return j;
 }
-// Fast mode: Claude answers about 2.5x faster for twice the price per token
-// (roughly 40c a search instead of 20c). Set to false to go back to normal speed.
-const FAST = true;
+// Fast mode: the same Claude, up to 2.5x faster, for twice the price per token
+// (measured Dec 2026: 55-63c a search, against about half that at normal speed).
+// Off since 1.84: theater pages load while Claude plans, which hides much of the
+// wait. Set to true to turn it back on.
+const FAST = false;
 let fastOff = false; // set if the API ever refuses fast mode, for the rest of this run
 const KEY_NAME = 'seat_scout_anthropic_key';
 const BASE = 'https://www.amctheatres.com';
@@ -1718,6 +1720,80 @@ function calendarNear(calendar, dates) {
   for (const d of dates) for (const k of [-1, 0, 1]) keep.add(ymd(new Date(dateAt(d, '12:00').getTime() + k * 86400000)));
   return String(calendar || '').split('\n').filter((l) => / all day /.test(l) || [...keep].some((d) => l.includes(d))).join('\n');
 }
+// ---- guess begin ----
+// The days a search will probably need, guessed from the message so their
+// theater pages can load while Claude is still planning. Only a head start: the
+// plan alone decides what is checked, so a wrong guess costs a few page loads
+// and never hides a showtime. Likeliest days first.
+const GUESS_DAYS = 4;       // days named in the message, or a span like "next week"
+const GUESS_DAYS_VAGUE = 2; // nothing said about when
+const plusDays = (d, n) => ymd(new Date(d.getFullYear(), d.getMonth(), d.getDate() + n));
+// Minutes of calendar events in that day's usual movie hours.
+function busyMinutes(calendar, day) {
+  const dow = dateAt(day, '12:00').getDay(), weekend = dow === 0 || dow === 6;
+  const [from, to] = weekend ? [12 * 60, 21 * 60] : [17 * 60, 22 * 60];
+  return String(calendar || '').split('\n').reduce((n, l) => {
+    const m = /^\w+ (\d{4}-\d\d-\d\d) (\d\d:\d\d)-(\d\d:\d\d): (.*)$/.exec(l);
+    if (!m || m[1] !== day || /\bcancell?ed\b/i.test(m[4])) return n;
+    const a = mins(m[2]); let b = mins(m[3]);
+    if (b <= a) b += 24 * 60; // past midnight
+    return n + Math.max(0, Math.min(b, to) - Math.max(a, from));
+  }, 0);
+}
+function guessDays(text, now, calendar, { prior = [], opens = '' } = {}) {
+  const t = String(text || '').toLowerCase(), today = ymd(now), dow = (now.getDay() + 6) % 7; // Monday = 0
+  const span = (a, b) => Array.from({ length: Math.max(0, b - a + 1) }, (_, i) => plusDays(now, a + i));
+  const named = [], range = [];
+  if (/\b(today|tonight)\b/.test(t)) named.push(today);
+  if (/\btomorrow\b/.test(t)) named.push(plusDays(now, 1));
+  ['mon(?:day)?', 'tue(?:s|sday)?', 'wed(?:nesday)?', 'thu(?:r|rs|rsday)?', 'fri(?:day)?', 'sat(?:urday)?', 'sun(?:day)?'].forEach((w, i) => {
+    const m = new RegExp(`\\b(next )?${w}s?\\b`).exec(t);
+    if (!m) return;
+    const ahead = (i - dow + 7) % 7;
+    named.push(plusDays(now, ahead));
+    if (m[1]) named.push(plusDays(now, ahead + 7)); // "next Friday" means either, depending on who says it
+  });
+  const date = (mo, d) => {
+    if (mo < 1 || mo > 12 || d < 1 || d > 31) return;
+    const y = now.getFullYear(), day = `${y}-${pad(mo)}-${pad(d)}`;
+    named.push(day < today ? `${y + 1}-${pad(mo)}-${pad(d)}` : day);
+  };
+  for (const m of t.matchAll(/\b(\d{1,2})\/(\d{1,2})\b/g)) date(+m[1], +m[2]);
+  for (const m of t.matchAll(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]* (\d{1,2})(?:st|nd|rd|th)?\b/g)) date('janfebmaraprmayjunjulaugsepoctnovdec'.indexOf(m[1]) / 3 + 1, +m[2]);
+  if (/\bnext week\b/.test(t)) range.push(...span(7 - dow, 13 - dow));
+  if (/\bthis week\b/.test(t)) range.push(...span(0, 6 - dow));
+  if (/\bweekend\b/.test(t)) { const k = /\bnext weekend\b/.test(t) ? 7 : 0; range.push(...span(Math.max(0, 4 - dow + k), 6 - dow + k)); }
+  let days = named, most = GUESS_DAYS;
+  if (!named.length) {
+    days = range;
+    if (!range.length && prior.length) days = prior;
+    else if (!range.length) { most = GUESS_DAYS_VAGUE; const from = opens > today ? dateAt(opens, '12:00') : now; days = Array.from({ length: 7 }, (_, i) => plusDays(from, i)); }
+    // Late in the evening, today is all but over.
+    if (now.getHours() >= 21 && days.length > 1) days = days.filter((d) => d !== today);
+    if (days !== prior) days = days.map((d) => ({ d, busy: busyMinutes(calendar, d) })).sort((a, b) => a.busy - b.busy || a.d.localeCompare(b.d)).map((x) => x.d);
+  }
+  return [...new Set(days)].filter((d) => d >= today).slice(0, most);
+}
+// A film in the message that hasn't opened: the search will start at its opening.
+function opensInText(text, soon) {
+  const flat = (x) => ` ${String(x || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()} `;
+  const t = flat(text);
+  const hit = (soon || []).find((s) => s.release && [s.title, String(s.title).split(':')[0]].some((x) => flat(x).length >= 7 && t.includes(flat(x))));
+  return hit ? hit.release : '';
+}
+// Loads them a few at a time until there are none left or `stopped()`, which is
+// checked before each page: once the plan is in, nothing more is guessed.
+async function loadAhead(jobs, stopped, load) {
+  const left = [...jobs];
+  let off = false;
+  const worker = async () => {
+    while (left.length && !off && !stopped()) {
+      try { await load(left.shift()); } catch (e) { off = true; } // a bot check: the search itself reports it
+    }
+  };
+  await Promise.all(Array.from({ length: POOL_SIZE }, worker));
+}
+// ---- guess end ----
 async function readCalendar() {
   const start = new Date(); start.setHours(0, 0, 0, 0);
   const end = new Date(start.getTime() + LOOKAHEAD_DAYS * 86400000);
@@ -2784,9 +2860,19 @@ async function search(trigger = 'unknown') {
 
     if (!cache.plan) {
       await step('Working out when you could go… (up to a minute)');
-      cache.plan = await raced(`plan${convo.length}`, () => twice(() => askClaude(key, system,
+      // Meanwhile, load the theater pages this search will probably need.
+      const lastPlan = convo.slice(0, -1).reverse().find((t) => t.plan && (t.plan.days || []).length);
+      const ahead = { days: guessDays(turn.user, now, calendar, { prior: lastPlan ? lastPlan.plan.days.map((d) => d.date) : [], opens: opensInText(turn.user, soonList()) }), pages: 0 };
+      const guessed = { loadedWhilePlanning: ahead };
+      report.steps.push(guessed);
+      let planned = false;
+      searchLoading = mine; // from here on, background page loads wait
+      loadAhead(ahead.days.flatMap((date) => THEATERS.map((theater) => ({ date, theater }))), () => planned || mine !== attempt,
+        async ({ date, theater }) => { const got = await listingsFor({ date }, theater, true); if (!got.failed) ahead.pages += 1; }).catch(() => {});
+      try { cache.plan = await raced(`plan${convo.length}`, () => twice(() => askClaude(key, system,
         `${asked}\n\nTheaters:\n${theaterList}${catalogForPlan()}\n\nCalendar, next ${LOOKAHEAD_DAYS} days:\n${calendarOn ? calendar || '(no events)' : '(not connected)'}\n\n${PLANNING}\n\nPlan this search: which days, the start times they'd go to and how much each costs, the front-row rule, the priority and the depth. The user often abbreviates or misstates titles: give the official title as AMC would list it, plus aliases. If the user named one specific day, plan just that day. With no date named, look from today through the next couple of weeks. Skip days the calendar rules out, unless the calendar is a cost. If a format is required, set "format" and only list theaters that have shown it (when known). Seat Scout skips seat maps for showtimes AMC marks Sold Out, reads "Almost Full" ones later than the rest, and reads the most promising showtimes first (good seats at low cost), stopping when the depth is met; it reports exactly what it didn't read. Don't promise anything beyond that.`,
-        PLAN_SCHEMA, 'high', 'plan')));
+        PLAN_SCHEMA, 'high', 'plan'))); } finally { planned = true; }
+      ahead.usedDays = (cache.plan.days || []).map((d) => d.date).filter((d) => ahead.days.includes(d));
     }
     const plan = cache.plan;
     phase('plan ready');
@@ -2874,10 +2960,11 @@ async function search(trigger = 'unknown') {
     let route = null; // { form, covered, pages, dayIds }
     const theatersOf = (day) => day.theaters.map((slug) => THEATERS.find((t) => t.slug === slug)).filter(Boolean);
     const anchorOf = (theaters) => theaters.find((t) => ALWAYS_CHECK.includes(t.slug)) || theaters[0];
+    const routeOpen = (known) => moviePageOn() && plan.days.length >= 2 && !(known.failedAt && Date.now() - known.failedAt < MOVIE_PAGE_RETRY_H * 3600000);
+    const routeLikely = () => { const known = loadMoviePage(); return known.form != null && routeOpen(known); };
     async function openRoute(day, theaters, results) {
-      if (!moviePageOn() || plan.days.length < 2) return;
       const known = loadMoviePage();
-      if (known.failedAt && Date.now() - known.failedAt < MOVIE_PAGE_RETRY_H * 3600000) return;
+      if (!routeOpen(known)) return;
       const pages = [], truth = {}, dayIds = new Set();
       results.forEach((g, i) => {
         if (g.failed) return;
@@ -3037,7 +3124,16 @@ async function search(trigger = 'unknown') {
 
       // 1. All of the day's theater listings at once.
       await step(`${label}: listings at ${theaters.map(short).join(', ')}…`);
-      const results = await listingsForDay(day, theaters);
+      const loading = listingsForDay(day, theaters);
+      // The next day's pages line up behind this day's, so no hidden browser
+      // sits idle. If the movie's own page is about to cover some theaters,
+      // only the ones it can't are loaded now.
+      const next = plan.days[di + 1];
+      if (next && !route) {
+        const covered = routeLikely() ? loadMoviePage().covered || [] : [];
+        theatersOf(next).filter((t) => t === anchorOf(theatersOf(next)) || !covered.includes(t.slug)).forEach((t) => listingsFor(next, t, true).catch(() => {}));
+      }
+      const results = await loading;
       phase(`listings ${day.date}`);
       live();
       if (results.length && results.every((g) => g.failed)) {

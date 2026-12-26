@@ -46,13 +46,14 @@ paying for its own lookup.
   `owner code <code>` into Seat Scout once to set that up (`owner code off`
   undoes it). If the shared copy is over a day old, other phones read AMC
   themselves, as before.
-- The genres & Rotten Tomatoes lookup runs on the server once a day (a Cron
-  Trigger), one Claude web search for everyone: about 10-25¢ a day on the
-  server's key, totalled in the KV key `usage:shared:<YYYY-MM>`. A phone only
+- The genres & Rotten Tomatoes lookup runs on the server (a daily Cron Trigger),
+  for everyone. Since 1.84 each film is looked up once, when it first appears;
+  scores and the list of coming films are refreshed weekly, so most days cost
+  nothing. The total is in the KV key `usage:shared:<YYYY-MM>`. A phone only
   does its own lookup if the server's copy is more than 3 days old.
 
 If you run the server, re-deploy `proxy-worker.js` after updating (1.53, 1.56
-and 1.57 added things it has to handle). For 1.57 also add, in the Worker's
+and 1.57 added things it has to handle; 1.84 makes its lookups cheaper). For 1.57 also add, in the Worker's
 settings: a secret `OWNER_CODE` (at least 12 characters; on a Mac,
 `openssl rand -hex 12`) and a daily Cron Trigger (e.g. `17 10 * * *`).
 

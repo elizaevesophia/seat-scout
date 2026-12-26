@@ -297,3 +297,59 @@ test('pitches from the older, longer brief are rewritten once, without a search;
   await worker.fetch(req('/shared/info', { method: 'POST', owner: OWNER }), e);
   assert.strictEqual(calls.length, 1);
 });
+
+test('each film is looked up once; scores and coming films weekly; quiet days cost nothing', async () => {
+  const calls = [];
+  const { worker } = load(async (url, init) => {
+    const b = JSON.parse(init.body), p = b.messages[0].content; calls.push({ p, uses: b.tools[0].max_uses });
+    if (/Tomatometer score of each/.test(p)) return claudeReply('{"movies":[{"title":"Behemoth","rt":90},{"title":"New One","rt":null}]}')();
+    if (/^Today is .*\n\nFill in/.test(p)) return claudeReply('{"movies":[{"title":"New One","genre":"Drama","lang":"English","pitch":"x"}]}')();
+    return claudeReply('{"movies":[],"comingSoon":[{"title":"Pendulum","opens":"2027-01-29","genre":"Horror","lang":"English","pitch":"y"}]}')();
+  });
+  const e = env(), day = 86400000;
+  const film = { genre: 'Horror', lang: 'English', rt: 88, pitchV: 3, composed: 3 };
+  const lists = (now) => e.kv.set('shared:catalog', JSON.stringify({ at: Date.now(), now: now.map((title) => ({ title })), soon: [] }));
+  const ago = (d, more = {}) => { const at = Date.now() - d * day; const i = JSON.parse(e.kv.get('shared:info') || '{}'); e.kv.set('shared:info', JSON.stringify({ ...i, at, lastTry: at, fillTry: at, ...more })); };
+  const cron = async () => { const w = []; calls.length = 0; await worker.scheduled({}, e, { waitUntil: (p) => w.push(p) }); await Promise.all(w); return JSON.parse(e.kv.get('shared:info')); };
+  lists(['Behemoth']);
+  // A copy written before 1.84, a day old.
+  ago(1, { v: 3, movies: { Behemoth: { ...film, at: Date.now() - day } }, soon: [] });
+  let info = await cron();
+  assert.strictEqual(calls.length, 0, 'nothing new: no lookup');
+  assert.ok(Date.now() - info.at < 5000, 'still marked as checked today, so phones don’t look things up themselves');
+  assert.strictEqual(info.movies.Behemoth.rt, 88);
+  // A film that has just appeared: itself and its score only.
+  lists(['Behemoth', 'New One']); ago(1);
+  info = await cron();
+  assert.strictEqual(calls.length, 2);
+  assert.ok(calls.every((c) => /- New One/.test(c.p) && !/- Behemoth/.test(c.p)));
+  assert.ok(calls.some((c) => c.uses === 3), 'one film: few searches');
+  assert.strictEqual(info.movies['New One'].genre, 'Drama');
+  // The next day: known, though it has no score yet.
+  ago(1); await cron();
+  assert.strictEqual(calls.length, 0);
+  // A week on: coming films and scores, nothing about films already known.
+  const old = JSON.parse(e.kv.get('shared:info'));
+  Object.values(old.movies).forEach((m) => { if (m.rtAt) m.rtAt -= 7 * day; m.at -= 70 * day; });
+  ago(1, { fullAt: Date.now() - 7 * day, movies: old.movies });
+  info = await cron();
+  assert.strictEqual(calls.length, 2);
+  assert.doesNotMatch(calls[0].p, /- Behemoth/);
+  assert.match(calls[1].p, /- Behemoth/);
+  assert.strictEqual(info.movies.Behemoth.rt, 90);
+  assert.strictEqual(info.movies.Behemoth.genre, 'Horror', 'a film still listed is never forgotten');
+  assert.deepStrictEqual(info.soon.map((x) => x.title), ['Pendulum']);
+});
+
+test('a failed score lookup is tried again the next day', async () => {
+  let calls = 0;
+  const { worker } = load(async () => { calls++; return new Response(JSON.stringify({ type: 'error', error: { type: 'overloaded_error', message: 'busy' } })); });
+  const e = env(), now = Date.now(), at = now - 86400000;
+  e.kv.set('shared:catalog', JSON.stringify({ at: now, now: [{ title: 'Behemoth' }], soon: [] }));
+  e.kv.set('shared:info', JSON.stringify({ v: 3, at, lastTry: at, fullAt: at, movies: { Behemoth: { genre: 'Horror', rt: 88, at, pitchV: 3, composed: 3, rtAt: now - 8 * 86400000 } }, soon: [] }));
+  const r = (await (await worker.fetch(req('/shared/info', { method: 'POST', owner: OWNER }), e)).json()).info;
+  assert.strictEqual(calls, 1);
+  assert.match(r.scoresError, /busy/);
+  assert.strictEqual(r.movies.Behemoth.rt, 88);
+  assert.ok(now - r.movies.Behemoth.rtAt > 7 * 86400000, 'still due');
+});

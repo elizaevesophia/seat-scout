@@ -55,7 +55,7 @@ const SEARCH_USD = 0.01; // $10 per 1,000 searches
 
 // Shared lists.
 const SHARED_MAX_TITLES = 150;
-const INFO_FRESH_MS = 20 * 3600000;  // the daily lookup skips a run if one ran this recently
+const INFO_FRESH_MS = 20 * 3600000;  // the daily run is skipped if one ran this recently
 const INFO_RETRY_MS = 6 * 3600000;   // and waits this long after a failed one
 const INFO_SEARCHES = 6;
 const SCORE_SEARCHES = 8;     // second pass, for scores the first one left blank
@@ -67,6 +67,12 @@ const FILL_BATCHES = 8;       // calls at most, run together
 // an obscure film can't run up a bill.
 const FILL_WAITS_D = [0, 3, 10];
 const INFO_VERSION = 3;      // 2: each film's language; 3: details of coming films. An older copy is looked up again
+// Since 1.84 a film's genre, language and pitch are looked up once, when it
+// first appears; its score when it starts playing and then weekly; and the
+// list of coming films weekly. (6 hours short of 7 days, so a daily run that
+// starts a little early still counts.)
+const WEEK_MS = 7 * 86400000 - 6 * 3600000;
+const SCORES_AT_ONCE = 25;
 const INFO_KEEP_MS = 60 * 86400000;  // forget a film's facts after 60 days
 
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json' } });
@@ -269,7 +275,7 @@ function parseInfo(text, prev, now) {
     const t = line(m.title, 150), old = movies[t] || {};
     movies[t] = { genre: line(m.genre || old.genre, 40), lang: line(m.lang || old.lang, 30),
       rt: Number.isFinite(m.rt) ? m.rt : (Number.isFinite(old.rt) ? old.rt : null), at: now, ...details(old), ...details(m),
-      ...(old.fillTries ? { fillTries: old.fillTries, fillAt: old.fillAt } : {}), ...(old.composed ? { composed: old.composed } : {}),
+      ...(old.fillTries ? { fillTries: old.fillTries, fillAt: old.fillAt } : {}), ...(old.composed ? { composed: old.composed } : {}), ...(old.rtAt ? { rtAt: old.rtAt } : {}),
       ...(details(m).pitch ? { pitchV: PITCH_V } : old.pitchV ? { pitchV: old.pitchV } : {}) }; // the daily lookup keeps the try counts
   };
   (j.movies || []).forEach(put);
@@ -324,18 +330,25 @@ async function askSearch(env, content, maxUses, meta = {}) {
   return text;
 }
 
-// The daily lookup: genres, languages and scores, then a second pass for scores still blank.
+// Films playing now whose score hasn't been looked up in the past week, longest wait first.
+function scoresDue(info, cat, now) {
+  const at = (t) => ((info.movies || {})[t] || {}).rtAt || 0;
+  return [...new Set((cat.now || []).map((x) => x.title))].filter((t) => now - at(t) >= WEEK_MS).sort((x, y) => at(x) - at(y)).slice(0, SCORES_AT_ONCE);
+}
+
+// The daily run. Most days it only looks up what's new or due (often nothing),
+// and marks the copy as checked today, which is what phones go by.
 async function runInfo(env, force = false, refill = false) {
   const prev = (await env.SEATSCOUT.get('shared:info', 'json')) || null;
   const now = Date.now();
   const cat = (await env.SEATSCOUT.get('shared:catalog', 'json')) || { now: [], soon: [] };
   const titles = [...new Set([...(cat.now || []), ...(cat.soon || [])].map((x) => x.title))].slice(0, 70);
-  // Films sent since the last lookup (a longer list later in the day) are looked up then too.
+  // Films sent since the last run (a longer list later in the day) are looked up then too.
   const missing = prev ? titles.filter((t) => !(prev.movies || {})[t]) : titles;
   const sameKind = prev && prev.v === INFO_VERSION;
   const fresh = sameKind && now - (prev.at || 0) < INFO_FRESH_MS && !missing.length;
   if (!force && prev && (fresh || now - (prev.lastTry || 0) < INFO_RETRY_MS)) {
-    // Between daily lookups: fill gaps (synopses, genres) at most every 6 hours.
+    // Between daily runs: fill gaps (synopses, genres) at most every 6 hours.
     if (sameKind && (refill || now - (prev.fillTry || 0) >= INFO_RETRY_MS)) {
       const info = { ...prev, movies: { ...prev.movies } };
       const filled = await runFill(env, info, cat, now);
@@ -346,10 +359,31 @@ async function runInfo(env, force = false, refill = false) {
   }
   await env.SEATSCOUT.put('shared:info', JSON.stringify({ ...(prev || { at: 0, movies: {}, soon: [] }), lastTry: now }));
   const today = ymdUTC(new Date());
-  const got = { ...parseInfo(await askSearch(env, infoPrompt(titles, today), INFO_SEARCHES), prev, now), lastTry: now };
-  const blank = [...new Set((cat.now || []).map((x) => x.title))].filter((t) => { const m = got.movies[t]; return !m || !Number.isFinite(m.rt); }).slice(0, 25);
-  if (blank.length) {
-    try { got.scoresFound = mergeScores(got, await askSearch(env, scoresPrompt(blank, today), SCORE_SEARCHES), now); } catch (e) { got.scoresError = String(e.message || e).slice(0, 120); }
+  const all = force || !sameKind;
+  const base = { ...(prev || {}), movies: { ...((prev && prev.movies) || {}) } };
+  // A copy from before 1.84 looked everything up on its last run.
+  if (!all && !base.fullAt) {
+    base.fullAt = base.at || 0;
+    (cat.now || []).forEach(({ title: t }) => { if (base.movies[t] && !base.movies[t].rtAt) base.movies[t] = { ...base.movies[t], rtAt: base.at || 0 }; });
+  }
+  // Films still listed are kept, however long ago they were looked up.
+  [...titles, ...(base.soon || []).map((x) => x.title)].forEach((t) => { if (base.movies[t]) base.movies[t] = { ...base.movies[t], at: now }; });
+  let got;
+  if (all || now - base.fullAt >= WEEK_MS) {
+    const ask = all ? titles : titles.filter((t) => !(base.movies[t] && base.movies[t].genre));
+    got = { ...parseInfo(await askSearch(env, infoPrompt(ask, today), INFO_SEARCHES), base, now), fullAt: now };
+    if (all) (cat.now || []).forEach(({ title: t }) => { const m = got.movies[t]; if (m && Number.isFinite(m.rt)) got.movies[t] = { ...m, rtAt: now }; });
+  } else {
+    got = { ...base, at: now };
+  }
+  got.lastTry = now;
+  delete got.scoresError;
+  const due = scoresDue(got, cat, now);
+  if (due.length) {
+    try {
+      got.scoresFound = mergeScores(got, await askSearch(env, scoresPrompt(due, today), Math.min(SCORE_SEARCHES, 2 + Math.ceil(due.length / 3))), now);
+      due.forEach((t) => { got.movies[t] = { ...(got.movies[t] || { genre: '', lang: '', rt: null, at: now }), rtAt: now }; });
+    } catch (e) { got.scoresError = String(e.message || e).slice(0, 120); } // still due: tried again on the next run
   }
   await runFill(env, got, cat, now);
   await runCompose(env, got, cat, now);
